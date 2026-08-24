@@ -1,0 +1,705 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+<meta name="apple-mobile-web-app-title" content="Trade Journal"/>
+<title>Trade Journal</title>
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet"/>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent;}
+html,body{height:100%;background:#080b12;font-family:'Outfit',sans-serif;color:#e8edf5;overscroll-behavior:none;}
+::-webkit-scrollbar{display:none;}
+#root{height:100%;}
+#boot-error{display:none;padding:24px;font-family:-apple-system,sans-serif;color:#ff8a9b;font-size:14px;line-height:1.55;white-space:pre-wrap;word-break:break-word;}
+#boot-error b{color:#fff;font-size:16px;display:block;margin-bottom:8px;}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<div id="boot-error"></div>
+<script>
+(function(){
+  function show(msg){var el=document.getElementById('boot-error');if(el){el.style.display='block';el.innerHTML='<b>Trade Journal \u2014 startup problem</b>'+msg.replace(/</g,'&lt;');}}
+  window.__bootErr=show;
+  window.addEventListener('error',function(e){var m=(e&&e.message)?e.message:String(e);if(e&&e.filename){m+='  ['+String(e.filename).split('/').pop()+':'+e.lineno+']';}show('Startup error: '+m);});
+  window.addEventListener('unhandledrejection',function(e){show('Background load error: '+(((e&&e.reason&&e.reason.message))||(e&&e.reason)||'request failed'));});
+})();
+</script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js" crossorigin></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js" crossorigin></script>
+<script>
+(function(){
+  if(typeof React==='undefined'||typeof ReactDOM==='undefined'){
+    window.__bootErr('React could not be downloaded. Your WiFi/network is likely blocking cdnjs.cloudflare.com, or the connection dropped mid-load. Try another network (or mobile data), then reload.');
+    return;
+  }
+  try{
+"use strict";
+var useState = React.useState, useRef = React.useRef, useEffect = React.useEffect;
+
+// ─── FIREBASE via REST API — SAME project as AS Tracker, so Delivery trades
+// can sync straight into the "stocks" field of your existing AS Tracker data ───
+var FB_PROJECT = "financial-tracking-322c2";
+var FB_API_KEY = "AIzaSyCQYNOQo2WNiDnja2s8DBtmtdzz_D1RSPI";
+// This app's OWN document — trades/mistakes/plans live here, isolated from AS Tracker's data.
+var JOURNAL_DOC = "https://firestore.googleapis.com/v1/projects/" + FB_PROJECT + "/databases/(default)/documents/users/default/appdata/journal";
+// AS Tracker's main document — we only ever touch its "stocks" field, and only by
+// fetching the WHOLE document first and writing the WHOLE thing back (never partial),
+// exactly like AS Tracker itself does, so nothing else in your data is ever at risk.
+var STATE_DOC = "https://firestore.googleapis.com/v1/projects/" + FB_PROJECT + "/databases/(default)/documents/users/default/appdata/state";
+
+function toFirestore(obj) {
+    function convert(val) {
+        if (val === null || val === undefined) return { nullValue: null };
+        if (typeof val === "boolean") return { booleanValue: val };
+        if (typeof val === "number") return Number.isInteger(val) ? { integerValue: String(val) } : { doubleValue: val };
+        if (typeof val === "string") return { stringValue: val };
+        if (Array.isArray(val)) return { arrayValue: { values: val.map(convert) } };
+        if (typeof val === "object") {
+            var fields = {};
+            Object.keys(val).forEach(function (k) { fields[k] = convert(val[k]); });
+            return { mapValue: { fields: fields } };
+        }
+        return { stringValue: String(val) };
+    }
+    var fields = {};
+    Object.keys(obj).forEach(function (k) { fields[k] = convert(obj[k]); });
+    return { fields: fields };
+}
+function fromFirestore(fields) {
+    function parse(val) {
+        if ("nullValue" in val) return null;
+        if ("booleanValue" in val) return val.booleanValue;
+        if ("integerValue" in val) return Number(val.integerValue);
+        if ("doubleValue" in val) return val.doubleValue;
+        if ("stringValue" in val) return val.stringValue;
+        if ("arrayValue" in val) return (val.arrayValue.values || []).map(parse);
+        if ("mapValue" in val) {
+            var obj = {};
+            Object.keys(val.mapValue.fields || {}).forEach(function (k) { obj[k] = parse(val.mapValue.fields[k]); });
+            return obj;
+        }
+        return null;
+    }
+    var obj = {};
+    Object.keys(fields || {}).forEach(function (k) { obj[k] = parse(fields[k]); });
+    return obj;
+}
+async function loadJournal() {
+    try {
+        var res = await fetch(JOURNAL_DOC + "?key=" + FB_API_KEY);
+        if (!res.ok) return null;
+        var json = await res.json();
+        return json.fields ? fromFirestore(json.fields) : null;
+    } catch (e) { console.error("Journal load error:", e); return null; }
+}
+async function saveJournal(data) {
+    try {
+        await fetch(JOURNAL_DOC + "?key=" + FB_API_KEY, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(toFirestore(data)),
+        });
+        return true;
+    } catch (e) { console.error("Journal save error:", e); return false; }
+}
+// Fetch AS Tracker's full state, patch only .stocks, write the FULL doc back — safe merge.
+async function syncStocksToASTracker(mutateFn) {
+    try {
+        var res = await fetch(STATE_DOC + "?key=" + FB_API_KEY);
+        if (!res.ok) return false;
+        var json = await res.json();
+        var state = json.fields ? fromFirestore(json.fields) : null;
+        if (!state) return false;
+        state.stocks = mutateFn(state.stocks || []);
+        await fetch(STATE_DOC + "?key=" + FB_API_KEY, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(toFirestore(state)),
+        });
+        return true;
+    } catch (e) { console.error("Stock sync error:", e); return false; }
+}
+// Read AS Tracker's stocks array as-is (no write).
+async function loadStocksFromASTracker() {
+    try {
+        var res = await fetch(STATE_DOC + "?key=" + FB_API_KEY);
+        if (!res.ok) return [];
+        var json = await res.json();
+        var state = json.fields ? fromFirestore(json.fields) : null;
+        return (state && state.stocks) || [];
+    } catch (e) { console.error("Stock load error:", e); return []; }
+}
+// Best-effort free live price via Yahoo Finance (NSE .NS), same technique AS Tracker itself uses.
+async function getLivePrice(ysym) {
+    var yurl = "https://query1.finance.yahoo.com/v8/finance/chart/" + encodeURIComponent(ysym) + "?interval=1d&range=1d";
+    var proxies = [
+        function (u) { return "https://api.allorigins.win/raw?url=" + encodeURIComponent(u); },
+        function (u) { return "https://api.codetabs.com/v1/proxy?quest=" + encodeURIComponent(u); },
+        function (u) { return "https://corsproxy.io/?url=" + encodeURIComponent(u); }
+    ];
+    for (var i = 0; i < proxies.length; i++) {
+        try {
+            var res = await fetch(proxies[i](yurl), { cache: "no-store" });
+            if (!res.ok) continue;
+            var j = await res.json();
+            var m = j && j.chart && j.chart.result && j.chart.result[0] && j.chart.result[0].meta;
+            var px = m && (m.regularMarketPrice || m.previousClose);
+            if (px && px > 0) return Math.round(px * 100) / 100;
+        } catch (e) { }
+    }
+    return null;
+}
+
+var G = "\
+@import url('https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;700&display=swap');\
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent;}\
+body{background:#080b12;font-family:'Outfit',sans-serif;color:#e8edf5;overscroll-behavior:none;}\
+::-webkit-scrollbar{display:none;}\
+input,select,textarea{outline:none;font-family:'Outfit',sans-serif;}\
+button{cursor:pointer;font-family:'Outfit',sans-serif;}\
+.mono{font-family:'JetBrains Mono',monospace;}\
+.slide-in{animation:slideIn .32s cubic-bezier(.22,1,.36,1) both;}\
+@keyframes slideIn{from{opacity:0;transform:translateX(18px)}to{opacity:1;transform:translateX(0)}}\
+.fade-up{animation:fadeUp .25s ease both;}\
+@keyframes fadeUp{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}\
+.glow-cyan{box-shadow:0 0 28px rgba(0,240,220,.2);}\
+";
+
+var uidSeq = 0;
+function uid() { return Date.now().toString(36) + (uidSeq++).toString(36) + Math.random().toString(36).slice(2, 7); }
+function today() { return new Date().toISOString().split("T")[0]; }
+function fmtDate(d) { return new Date(d).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "2-digit" }); }
+function fmtK(n) { return "\u20B9" + Number(n || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 }); }
+
+// ── Shared UI, styled exactly like AS Tracker ─────────────────────────────
+var iS = { width: "100%", background: "rgba(255,255,255,.06)", border: "1px solid rgba(255,255,255,.1)", borderRadius: 12, padding: "11px 13px", color: "#e8edf5", fontSize: 14, marginBottom: 10 };
+function FI(p) {
+    var label = p.label, rest = {};
+    Object.keys(p).forEach(function (k) { if (k !== "label") rest[k] = p[k]; });
+    return React.createElement("div", null,
+        React.createElement("div", { style: { fontSize: 10, color: "rgba(255,255,255,.35)", marginBottom: 3, fontWeight: 600, letterSpacing: ".07em", textTransform: "uppercase" } }, label),
+        React.createElement("input", Object.assign({ style: iS }, rest)));
+}
+function FS(p) {
+    var label = p.label, options = p.options, rest = {};
+    Object.keys(p).forEach(function (k) { if (k !== "label" && k !== "options") rest[k] = p[k]; });
+    return React.createElement("div", null,
+        React.createElement("div", { style: { fontSize: 10, color: "rgba(255,255,255,.35)", marginBottom: 3, fontWeight: 600, letterSpacing: ".07em", textTransform: "uppercase" } }, label),
+        React.createElement("select", Object.assign({ style: Object.assign({}, iS, { appearance: "none" }) }, rest), options.map(function (o) {
+            var v = typeof o === "string" ? o : o.v, l = typeof o === "string" ? o : o.l;
+            return React.createElement("option", { key: v, value: v, style: { background: "#0e1525" } }, l);
+        })));
+}
+function Btn(p) {
+    var children = p.children, col = p.col || "#00f0dc", tc = p.tc || "#000", rest = {};
+    Object.keys(p).forEach(function (k) { if (["children", "col", "tc"].indexOf(k) === -1) rest[k] = p[k]; });
+    return React.createElement("button", Object.assign({ style: { width: "100%", padding: "13px", background: "linear-gradient(135deg," + col + "," + col + "cc)", border: "none", borderRadius: 13, fontSize: 15, fontWeight: 700, color: tc, marginTop: 6 } }, rest), children);
+}
+function Card(p) {
+    return React.createElement("div", { style: Object.assign({ background: "rgba(255,255,255,.03)", border: "1px solid rgba(255,255,255,.07)", borderRadius: 18, padding: "16px" }, p.style || {}) }, p.children);
+}
+function Modal(p) {
+    useEffect(function () {
+        var prev = document.body.style.overflow;
+        document.body.style.overflow = "hidden";
+        return function () { document.body.style.overflow = prev; };
+    }, []);
+    var ui = React.createElement("div", { style: { position: "fixed", inset: 0, background: "rgba(0,0,0,.82)", backdropFilter: "blur(2px)", WebkitOverflowScrolling: "touch", zIndex: 1000, display: "flex", alignItems: "flex-start", justifyContent: "center", overflowY: "auto", padding: "24px 12px 60px" } },
+        React.createElement("div", { style: { width: "100%", maxWidth: 430, background: "#0e1525", borderRadius: 20, padding: "22px 20px 26px", border: "1px solid rgba(255,255,255,.08)", boxShadow: "0 16px 50px rgba(0,0,0,.6)" } },
+            React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 18 } },
+                React.createElement("span", { style: { fontSize: 17, fontWeight: 700 } }, p.title),
+                React.createElement("button", { onClick: p.onClose, style: { background: "rgba(255,255,255,.08)", border: "none", color: "#fff", width: 30, height: 30, borderRadius: 8, fontSize: 15 } }, "\u2715")),
+            p.children));
+    return (typeof ReactDOM !== "undefined" && ReactDOM.createPortal) ? ReactDOM.createPortal(ui, document.body) : ui;
+}
+function ConfirmDelete(p) {
+    return React.createElement("div", { style: { position: "fixed", inset: 0, background: "rgba(0,0,0,.85)", zIndex: 400, display: "flex", alignItems: "center", justifyContent: "center", padding: 24 }, onClick: p.onCancel },
+        React.createElement("div", { style: { background: "#0e1525", borderRadius: 20, padding: "24px 22px", width: "100%", maxWidth: 340, border: "1px solid rgba(255,83,112,.25)" }, onClick: function (e) { e.stopPropagation(); } },
+            React.createElement("div", { style: { fontSize: 28, textAlign: "center", marginBottom: 12 } }, "\uD83D\uDDD1"),
+            React.createElement("div", { style: { fontSize: 16, fontWeight: 700, textAlign: "center", marginBottom: 8 } }, "Delete this entry?"),
+            React.createElement("div", { style: { fontSize: 13, color: "rgba(255,255,255,.45)", textAlign: "center", marginBottom: 20 } }, p.label),
+            React.createElement("div", { style: { display: "flex", gap: 10 } },
+                React.createElement("button", { onClick: p.onCancel, style: { flex: 1, padding: "12px", borderRadius: 12, background: "rgba(255,255,255,.07)", border: "none", color: "rgba(255,255,255,.6)", fontSize: 14, fontWeight: 700 } }, "Cancel"),
+                React.createElement("button", { onClick: p.onConfirm, style: { flex: 1, padding: "12px", borderRadius: 12, background: "linear-gradient(135deg,#ff5370,#ff5370cc)", border: "none", color: "#fff", fontSize: 14, fontWeight: 700 } }, "Delete"))));
+}
+
+var emptyDay = { capitalStart: "", trades: [], mistakes: [], tomorrowPlan: [], notes: "" };
+
+// ══════════════════════════════════════════════════════════════════════════
+// PORTFOLIO TAB — reads/writes the SAME "stocks" array AS Tracker uses
+// ══════════════════════════════════════════════════════════════════════════
+function PortfolioTab() {
+    var loadedS = useState(false); var setLoaded = loadedS[1]; var loaded = loadedS[0];
+    var stocksS = useState([]); var setStocks = stocksS[1]; var stocks = stocksS[0];
+    var refreshingS = useState(false); var setRefreshing = refreshingS[1]; var refreshing = refreshingS[0];
+    var progressS = useState(null); var setProgress = progressS[1]; var progress = progressS[0];
+    var msgS = useState(""); var setMsg = msgS[1]; var msg = msgS[0];
+    var showBulkS = useState(false); var setShowBulk = showBulkS[1]; var showBulk = showBulkS[0];
+    var bulkTextS = useState(""); var setBulkText = bulkTextS[1]; var bulkText = bulkTextS[0];
+    var replaceAllS = useState(true); var setReplaceAll = replaceAllS[1]; var replaceAll = replaceAllS[0];
+    var formS = useState({ symbol: "", qty: "", avgPrice: "", sector: "Other" }); var setForm = formS[1]; var form = formS[0];
+    var editIdS = useState(null); var setEditId = editIdS[1]; var editId = editIdS[0];
+    var editFormS = useState(null); var setEditForm = editFormS[1]; var editForm = editFormS[0];
+    var confirmDelS = useState(null); var setConfirmDel = confirmDelS[1]; var confirmDel = confirmDelS[0];
+    var confirmClearAllS = useState(false); var setConfirmClearAll = confirmClearAllS[1]; var confirmClearAll = confirmClearAllS[0];
+    var failedSymbolsS = useState([]); var setFailedSymbols = failedSymbolsS[1]; var failedSymbols = failedSymbolsS[0];
+
+    function clearPortfolio() {
+        persist([]);
+        setConfirmClearAll(false);
+        setMsg("\u2705 Portfolio cleared \u2014 add fresh stocks below");
+        setTimeout(function () { setMsg(""); }, 4000);
+    }
+
+    useEffect(function () {
+        loadStocksFromASTracker().then(function (list) { setStocks(list); setLoaded(true); });
+    }, []);
+
+    async function persist(nextStocks) {
+        setStocks(nextStocks);
+        await syncStocksToASTracker(function () { return nextStocks; });
+    }
+
+    function addStock() {
+        if (!form.symbol || !form.qty) return;
+        var symbolUpper = form.symbol.toUpperCase();
+        var qty = Number(form.qty), avgPrice = Number(form.avgPrice || 0);
+        var idx = -1;
+        for (var i = 0; i < stocks.length; i++) { if (String(stocks[i].symbol || "").toUpperCase() === symbolUpper) { idx = i; break; } }
+        var next;
+        if (idx === -1) {
+            next = stocks.concat([{ id: uid(), symbol: symbolUpper, name: symbolUpper, qty: qty, avgPrice: avgPrice, currentPrice: avgPrice, sector: form.sector || "Other" }]);
+        } else {
+            var s = stocks[idx];
+            var newQty = s.qty + qty;
+            var newAvg = newQty > 0 ? Math.round(((s.qty * s.avgPrice + qty * avgPrice) / newQty) * 100) / 100 : 0;
+            next = stocks.map(function (x, i2) { return i2 === idx ? Object.assign({}, x, { qty: newQty, avgPrice: newAvg }) : x; });
+        }
+        persist(next);
+        setForm({ symbol: "", qty: "", avgPrice: "", sector: "Other" });
+    }
+
+    function parseBulk(raw) {
+        var lines = raw.trim().split(/\r?\n/).filter(function (l) { return l.trim(); });
+        var rows = [];
+        lines.forEach(function (line) {
+            var cells = line.split(",").map(function (c) { return c.trim(); });
+            if (cells.length < 2) return;
+            var symbol = cells[0].toUpperCase();
+            var qty = Number(cells[1].replace(/,/g, ""));
+            var avgPrice = cells[2] ? Number(cells[2].replace(/,/g, "")) : 0;
+            var sector = cells[3] || "Other";
+            if (!symbol || isNaN(qty) || qty <= 0) return;
+            rows.push({ symbol: symbol, qty: qty, avgPrice: isNaN(avgPrice) ? 0 : avgPrice, sector: sector });
+        });
+        return rows;
+    }
+
+    function commitBulk() {
+        var rows = parseBulk(bulkText);
+        if (!rows.length) { setMsg("\u26A0 No valid rows found. Format: Symbol, Qty, AvgPrice, Sector"); return; }
+        var next;
+        if (replaceAll) {
+            // Trade Journal is the base — wipe AS Tracker's existing stocks and set exactly this list.
+            next = rows.map(function (r) { return { id: uid(), symbol: r.symbol, name: r.symbol, qty: r.qty, avgPrice: r.avgPrice, currentPrice: r.avgPrice, sector: r.sector }; });
+        } else {
+            next = stocks.slice();
+            rows.forEach(function (r) {
+                var idx = -1;
+                for (var i = 0; i < next.length; i++) { if (String(next[i].symbol || "").toUpperCase() === r.symbol) { idx = i; break; } }
+                if (idx === -1) {
+                    next.push({ id: uid(), symbol: r.symbol, name: r.symbol, qty: r.qty, avgPrice: r.avgPrice, currentPrice: r.avgPrice, sector: r.sector });
+                } else {
+                    next[idx] = Object.assign({}, next[idx], { qty: r.qty, avgPrice: r.avgPrice, sector: r.sector });
+                }
+            });
+        }
+        persist(next);
+        setMsg(replaceAll ? ("\u2705 Portfolio replaced \u2014 " + rows.length + " stocks (base = this list)") : ("\u2705 " + rows.length + " stocks imported/updated"));
+        setBulkText("");
+        setShowBulk(false);
+        setTimeout(function () { setMsg(""); }, 4000);
+    }
+
+    function removeStock(id) { persist(stocks.filter(function (s) { return s.id !== id; })); setConfirmDel(null); }
+    function startEdit(s) { setEditId(s.id); setEditForm({ symbol: s.symbol, qty: String(s.qty), avgPrice: String(s.avgPrice), sector: s.sector || "Other" }); }
+    function saveEdit() {
+        var next = stocks.map(function (s) { return s.id === editId ? Object.assign({}, s, { symbol: editForm.symbol.toUpperCase(), name: editForm.symbol.toUpperCase(), qty: Number(editForm.qty), avgPrice: Number(editForm.avgPrice), sector: editForm.sector }) : s; });
+        persist(next);
+        setEditId(null); setEditForm(null);
+    }
+
+    async function refreshCMP(onlySymbols) {
+        if (!stocks.length) return;
+        setRefreshing(true);
+        var updated = stocks.slice();
+        var done = 0, failed = 0;
+        var failedList = [];
+        var targets = onlySymbols ? updated.filter(function (s) { return onlySymbols.indexOf(String(s.symbol || "").toUpperCase()) !== -1; }) : updated;
+        for (var t = 0; t < targets.length; t++) {
+            var sym = String(targets[t].symbol || "").trim();
+            var idxInUpdated = updated.indexOf(targets[t]);
+            setProgress({ done: t, total: targets.length, symbol: sym });
+            if (sym) {
+                var ysym = sym.indexOf(".") >= 0 ? sym : sym + ".NS";
+                var px = await getLivePrice(ysym);
+                if (px) { updated[idxInUpdated] = Object.assign({}, updated[idxInUpdated], { currentPrice: px }); done++; }
+                else { failed++; failedList.push(sym.toUpperCase()); }
+            } else { failed++; }
+            if (t < targets.length - 1) await new Promise(function (r) { setTimeout(r, 250); });
+        }
+        setProgress(null);
+        await persist(updated);
+        setRefreshing(false);
+        setFailedSymbols(failedList);
+        setMsg(done > 0 ? ("\u2705 Updated " + done + " stock" + (done !== 1 ? "s" : "") + (failed ? (", " + failed + " not found") : "")) : "\u26A0 Couldn't reach the price service. Try again in a minute.");
+        setTimeout(function () { setMsg(""); }, 6000);
+    }
+
+    var totalInvested = stocks.reduce(function (s, st) { return s + st.qty * st.avgPrice; }, 0);
+    var totalCurrent = stocks.reduce(function (s, st) { return s + st.qty * (st.currentPrice || st.avgPrice); }, 0);
+    var totalGain = totalCurrent - totalInvested;
+
+    if (!loaded) {
+        return React.createElement("div", { style: { padding: "40px 20px", textAlign: "center", color: "rgba(255,255,255,.3)", fontSize: 13 } }, "Loading portfolio\u2026");
+    }
+
+    return React.createElement("div", { style: { padding: "14px 16px 0" } },
+        React.createElement("div", { className: "glow-cyan", style: { background: "linear-gradient(135deg,#00f0dc,#00b8d9)", borderRadius: 20, padding: "16px 20px", position: "relative", overflow: "hidden", marginBottom: 12 } },
+            React.createElement("div", { style: { position: "absolute", right: -18, top: -18, width: 85, height: 85, borderRadius: "50%", background: "rgba(255,255,255,.1)" } }),
+            React.createElement("div", { style: { fontSize: 11, color: "rgba(0,0,0,.5)", fontWeight: 700, letterSpacing: ".1em" } }, "PORTFOLIO VALUE"),
+            React.createElement("div", { className: "mono", style: { fontSize: 24, fontWeight: 700, color: "#000d0c", margin: "3px 0" } }, fmtK(totalCurrent)),
+            React.createElement("div", { style: { display: "inline-flex", background: "rgba(0,0,0,.12)", borderRadius: 20, padding: "3px 10px" } },
+                React.createElement("span", { style: { fontSize: 12, color: totalGain >= 0 ? "rgba(0,0,0,.6)" : "#5c0000" } }, (totalGain >= 0 ? "\u2197 +" : "\u2198 ") + fmtK(Math.abs(totalGain)) + " \u00B7 Invested " + fmtK(totalInvested)))),
+        React.createElement("div", { style: { display: "flex", gap: 8, marginBottom: 8 } },
+            React.createElement("button", { onClick: function () { refreshCMP(null); }, disabled: refreshing || !stocks.length, style: { flex: 1, padding: "10px", borderRadius: 11, background: refreshing ? "rgba(255,255,255,.08)" : "rgba(0,240,220,.12)", border: "1px solid rgba(0,240,220,.3)", color: refreshing ? "rgba(255,255,255,.4)" : "#00f0dc", fontSize: 12, fontWeight: 700 } }, refreshing ? "Fetching\u2026" : "\u21BB Refresh CMP"),
+            React.createElement("button", { onClick: function () { setShowBulk(true); }, style: { flex: 1, padding: "10px", borderRadius: 11, background: "rgba(124,58,237,.15)", border: "1px solid rgba(124,58,237,.35)", color: "#c084fc", fontSize: 12, fontWeight: 700 } }, "\u2B06 Bulk Add")),
+        React.createElement("div", { style: { marginBottom: 12 } },
+            React.createElement("button", { onClick: function () { setConfirmClearAll(true); }, disabled: !stocks.length, style: { width: "100%", padding: "9px", borderRadius: 11, background: "rgba(255,83,112,.08)", border: "1px solid rgba(255,83,112,.22)", color: stocks.length ? "#ff5370" : "rgba(255,83,112,.3)", fontSize: 11, fontWeight: 700 } }, "\uD83D\uDDD1 Clear Portfolio (remove all " + stocks.length + " stocks)")),
+        failedSymbols.length > 0 && !refreshing && React.createElement("div", { style: { background: "rgba(255,213,0,.06)", border: "1px solid rgba(255,213,0,.2)", borderRadius: 11, padding: "10px 12px", marginBottom: 12 } },
+            React.createElement("div", { style: { fontSize: 11, color: "rgba(255,213,0,.85)", marginBottom: 6 } }, failedSymbols.length + " stock" + (failedSymbols.length !== 1 ? "s" : "") + " CMP దొరకలేదు: " + failedSymbols.join(", ")),
+            React.createElement("button", { onClick: function () { refreshCMP(failedSymbols); }, style: { width: "100%", padding: "8px", borderRadius: 9, background: "rgba(255,213,0,.12)", border: "1px solid rgba(255,213,0,.3)", color: "#ffd700", fontSize: 11, fontWeight: 700 } }, "\u21BB Retry Failed (" + failedSymbols.length + ")")),
+        refreshing && progress && React.createElement("div", { style: { marginBottom: 10 } },
+            React.createElement("div", { style: { width: "100%", height: 5, background: "rgba(255,255,255,.08)", borderRadius: 4, overflow: "hidden" } },
+                React.createElement("div", { style: { width: Math.round((progress.done / progress.total) * 100) + "%", height: "100%", background: "#00f0dc", transition: "width .2s" } })),
+            React.createElement("div", { style: { fontSize: 11, color: "rgba(255,255,255,.4)", marginTop: 4 } }, progress.done + "/" + progress.total + " \u00B7 fetching " + progress.symbol + "\u2026")),
+        msg && React.createElement("div", { style: { fontSize: 12, color: msg.indexOf("\u26A0") === 0 ? "#ff5370" : "#00c878", marginBottom: 10, textAlign: "center" } }, msg),
+        React.createElement(Card, { style: { marginBottom: 14 } },
+            React.createElement("div", { style: { fontSize: 13, fontWeight: 700, marginBottom: 10 } }, "Add Stock"),
+            React.createElement("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 } },
+                React.createElement(FI, { label: "Symbol", value: form.symbol, onChange: function (e) { setForm(Object.assign({}, form, { symbol: e.target.value.toUpperCase() })); }, placeholder: "TCS" }),
+                React.createElement(FI, { label: "Qty", type: "number", value: form.qty, onChange: function (e) { setForm(Object.assign({}, form, { qty: e.target.value })); } })),
+            React.createElement("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 } },
+                React.createElement(FI, { label: "Avg Price \u20B9", type: "number", value: form.avgPrice, onChange: function (e) { setForm(Object.assign({}, form, { avgPrice: e.target.value })); } }),
+                React.createElement(FI, { label: "Sector", value: form.sector, onChange: function (e) { setForm(Object.assign({}, form, { sector: e.target.value })); }, placeholder: "Finance/NBFC" })),
+            React.createElement(Btn, { onClick: addStock }, "+ Add Stock")),
+        stocks.length === 0 ? React.createElement("div", { style: { fontSize: 12, color: "rgba(255,255,255,.3)", textAlign: "center", padding: "20px 0" } }, "Inka stocks add cheyaledu.") :
+            stocks.map(function (s) {
+                var val = s.qty * (s.currentPrice || s.avgPrice);
+                var gain = val - s.qty * s.avgPrice;
+                var gPct = s.avgPrice ? (((s.currentPrice || s.avgPrice) - s.avgPrice) / s.avgPrice * 100).toFixed(1) : "0.0";
+                var pos = gain >= 0;
+                var isEditing = editId === s.id;
+                if (isEditing) {
+                    return React.createElement("div", { key: s.id, className: "fade-up", style: { background: "rgba(0,240,220,.05)", border: "1px solid rgba(0,240,220,.3)", borderRadius: 15, padding: "13px", marginBottom: 9 } },
+                        React.createElement("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 } },
+                            React.createElement(FI, { label: "Symbol", value: editForm.symbol, onChange: function (e) { setEditForm(Object.assign({}, editForm, { symbol: e.target.value.toUpperCase() })); } }),
+                            React.createElement(FI, { label: "Qty", type: "number", value: editForm.qty, onChange: function (e) { setEditForm(Object.assign({}, editForm, { qty: e.target.value })); } })),
+                        React.createElement(FI, { label: "Avg Price \u20B9", type: "number", value: editForm.avgPrice, onChange: function (e) { setEditForm(Object.assign({}, editForm, { avgPrice: e.target.value })); } }),
+                        React.createElement("div", { style: { display: "flex", gap: 8, marginTop: 8 } },
+                            React.createElement("button", { onClick: saveEdit, style: { flex: 1, padding: "9px", borderRadius: 9, background: "rgba(0,240,220,.15)", border: "1px solid rgba(0,240,220,.3)", color: "#00f0dc", fontWeight: 700 } }, "\u2713 Save"),
+                            React.createElement("button", { onClick: function () { setEditId(null); }, style: { flex: 1, padding: "9px", borderRadius: 9, background: "rgba(255,255,255,.06)", border: "none", color: "rgba(255,255,255,.5)", fontWeight: 700 } }, "Cancel")));
+                }
+                return React.createElement("div", { key: s.id, className: "fade-up", style: { background: "rgba(255,255,255,.03)", border: "1px solid rgba(255,255,255,.07)", borderRadius: 15, padding: "13px 15px", marginBottom: 9 } },
+                    React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center" } },
+                        React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 9 } },
+                            React.createElement("div", { style: { width: 36, height: 36, borderRadius: 10, background: "rgba(255,255,255,.07)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 14 } }, "\uD83D\uDCC8"),
+                            React.createElement("div", null,
+                                React.createElement("div", { style: { fontSize: 14, fontWeight: 700 } }, s.symbol),
+                                React.createElement("div", { style: { fontSize: 10, color: "rgba(255,255,255,.3)" } }, s.qty + " qty \u00B7 CMP \u20B9" + (s.currentPrice || s.avgPrice)))),
+                        React.createElement("div", { style: { textAlign: "right" } },
+                            React.createElement("div", { className: "mono", style: { fontSize: 14, fontWeight: 700 } }, fmtK(val)),
+                            React.createElement("div", { style: { fontSize: 11, color: pos ? "#00f0dc" : "#ff5370" } }, "\u2197 " + (pos ? "+" : "") + gPct + "%"))),
+                    React.createElement("div", { style: { display: "flex", gap: 8, marginTop: 9, paddingTop: 9, borderTop: "1px solid rgba(255,255,255,.06)" } },
+                        React.createElement("button", { onClick: function () { startEdit(s); }, style: { flex: 1, padding: "7px", borderRadius: 9, background: "rgba(0,240,220,.1)", border: "1px solid rgba(0,240,220,.2)", color: "#00f0dc", fontSize: 11, fontWeight: 700 } }, "\u270F Edit"),
+                        React.createElement("button", { onClick: function () { setConfirmDel(s); }, style: { flex: 1, padding: "7px", borderRadius: 9, background: "rgba(255,83,112,.1)", border: "1px solid rgba(255,83,112,.2)", color: "#ff5370", fontSize: 11, fontWeight: 700 } }, "\uD83D\uDDD1 Delete")));
+            }),
+        showBulk && React.createElement(Modal, { title: "\u2B06 Bulk Add Stocks", onClose: function () { setShowBulk(false); } },
+            React.createElement("div", { style: { background: "rgba(124,58,237,.07)", border: "1px solid rgba(124,58,237,.2)", borderRadius: 10, padding: "10px 12px", marginBottom: 12, fontSize: 11, color: "rgba(192,132,252,.8)", lineHeight: 1.7 } },
+                "Paste one stock per line. Format:", React.createElement("br", null),
+                React.createElement("span", { style: { fontFamily: "JetBrains Mono", color: "#c084fc" } }, "Symbol, Qty, AvgPrice, Sector"), React.createElement("br", null),
+                "Sector optional."),
+            React.createElement("div", { onClick: function () { setReplaceAll(!replaceAll); }, style: { display: "flex", alignItems: "flex-start", gap: 10, background: replaceAll ? "rgba(255,83,112,.08)" : "rgba(255,255,255,.03)", border: "1px solid " + (replaceAll ? "rgba(255,83,112,.3)" : "rgba(255,255,255,.08)"), borderRadius: 11, padding: "11px 13px", marginBottom: 12, cursor: "pointer" } },
+                React.createElement("div", { style: { width: 20, height: 20, borderRadius: 6, border: "2px solid " + (replaceAll ? "#ff5370" : "rgba(255,255,255,.25)"), background: replaceAll ? "#ff5370" : "transparent", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, marginTop: 1 } }, replaceAll && React.createElement("span", { style: { color: "#fff", fontSize: 13, fontWeight: 900 } }, "\u2713")),
+                React.createElement("div", null,
+                    React.createElement("div", { style: { fontSize: 12, fontWeight: 700, color: replaceAll ? "#ff5370" : "rgba(255,255,255,.7)" } }, "Replace entire portfolio (Trade Journal = base)"),
+                    React.createElement("div", { style: { fontSize: 10, color: "rgba(255,255,255,.35)", marginTop: 2 } }, replaceAll ? "AS Tracker's stocks will be wiped and set to EXACTLY this list." : "Unchecked = merge \u2014 new symbols added, existing ones updated, nothing removed."))),
+            React.createElement("textarea", { value: bulkText, onChange: function (e) { setBulkText(e.target.value); }, placeholder: "BAJFINANCE,40,817.34,Finance/NBFC\nTCS,10,3500\nITC,422,595.29,FMCG", rows: 8, style: { width: "100%", background: "rgba(255,255,255,.06)", border: "1px solid rgba(255,255,255,.1)", borderRadius: 12, padding: "11px 13px", color: "#e8edf5", fontSize: 12, fontFamily: "JetBrains Mono", resize: "vertical", marginBottom: 10 } }),
+            React.createElement(Btn, { onClick: commitBulk, col: replaceAll ? "#ff5370" : "#7c3aed", tc: "#fff" }, replaceAll ? "\u26A0 Replace Portfolio" : "\u2B06 Import Stocks")),
+        confirmDel && React.createElement(ConfirmDelete, { label: confirmDel.symbol, onConfirm: function () { removeStock(confirmDel.id); }, onCancel: function () { setConfirmDel(null); } }),
+        confirmClearAll && React.createElement(ConfirmDelete, { label: "All " + stocks.length + " stocks will be removed from AS Tracker's Portfolio. Ee pani cancel cheyaledu.", onConfirm: clearPortfolio, onCancel: function () { setConfirmClearAll(false); } }));
+}
+
+// ══════════════════════════════════════════════════════════════════════════
+// JOURNAL SCREEN (entry / portfolio / history / stats)
+// ══════════════════════════════════════════════════════════════════════════
+function JournalScreen(props) {
+    var data = props.data, setData = props.setData, syncStatus = props.syncStatus;
+    var currentDate = useState(today()); var setCurrentDate = currentDate[1]; currentDate = currentDate[0];
+    var tabS = useState("entry"); var setTab = tabS[1]; var tab = tabS[0];
+    var tFS = useState({ symbol: "", side: "BUY", qty: "", price: "", exitPrice: "", segment: "Intraday", notes: "" });
+    var setTF = tFS[1]; var tF = tFS[0];
+    var mistakeS = useState(""); var setMistakeText = mistakeS[1]; var mistakeText = mistakeS[0];
+    var planS = useState(""); var setPlanText = planS[1]; var planText = planS[0];
+    var confirmDelS = useState(null); var setConfirmDel = confirmDelS[1]; var confirmDel = confirmDelS[0];
+    var stockMsgS = useState(""); var setStockMsg = stockMsgS[1]; var stockMsg = stockMsgS[0];
+    var confirmClearS = useState(false); var setConfirmClear = confirmClearS[1]; var confirmClear = confirmClearS[0];
+
+    function clearAllJournalData() {
+        setData(function (d) { return Object.assign({}, d, { tradeJournal: {} }); });
+        setConfirmClear(false);
+        setCurrentDate(today());
+        setTab("entry");
+    }
+
+    var journal = data.tradeJournal || {};
+    var day = journal[currentDate] || emptyDay;
+
+    function updateDay(patch) {
+        setData(function (d) {
+            var cur = (d.tradeJournal && d.tradeJournal[currentDate]) || emptyDay;
+            var next = Object.assign({}, d, { tradeJournal: Object.assign({}, d.tradeJournal || {}) });
+            next.tradeJournal[currentDate] = Object.assign({}, cur, patch);
+            return next;
+        });
+    }
+
+    function mergeStocks(stocks, symbolUpper, side, qty, price) {
+        var idx = -1;
+        for (var i = 0; i < stocks.length; i++) { if (String(stocks[i].symbol || "").toUpperCase() === symbolUpper) { idx = i; break; } }
+        if (side === "BUY") {
+            if (idx === -1) {
+                return stocks.concat([{ id: uid(), symbol: symbolUpper, name: symbolUpper, qty: qty, avgPrice: price, currentPrice: price, sector: "Other" }]);
+            }
+            var s = stocks[idx];
+            var newQty = s.qty + qty;
+            var newAvg = newQty > 0 ? Math.round(((s.qty * s.avgPrice + qty * price) / newQty) * 100) / 100 : 0;
+            return stocks.map(function (x, i2) { return i2 === idx ? Object.assign({}, x, { qty: newQty, avgPrice: newAvg }) : x; });
+        }
+        if (idx === -1) return stocks;
+        var s2 = stocks[idx];
+        var newQty2 = s2.qty - qty;
+        if (newQty2 <= 0) return stocks.filter(function (_, i2) { return i2 !== idx; });
+        return stocks.map(function (x, i2) { return i2 === idx ? Object.assign({}, x, { qty: newQty2 }) : x; });
+    }
+
+    async function addTrade() {
+        if (!tF.symbol || !tF.qty || !tF.price) return;
+        var symbolUpper = tF.symbol.toUpperCase();
+        var qty = Number(tF.qty), price = Number(tF.price);
+        var pnl = "";
+        if (tF.segment === "Intraday" && tF.exitPrice) {
+            var exit = Number(tF.exitPrice);
+            pnl = Math.round((tF.side === "BUY" ? (exit - price) * qty : (price - exit) * qty) * 100) / 100;
+        }
+        var trade = { id: uid(), symbol: symbolUpper, side: tF.side, qty: qty, price: price, exitPrice: tF.exitPrice, segment: tF.segment, pnl: pnl, notes: tF.notes };
+        updateDay({ trades: day.trades.concat([trade]) });
+        setTF({ symbol: "", side: "BUY", qty: "", price: "", exitPrice: "", segment: tF.segment, notes: "" });
+        if (tF.segment === "Delivery") {
+            setStockMsg("Syncing to AS Tracker portfolio\u2026");
+            var ok = await syncStocksToASTracker(function (stocks) { return mergeStocks(stocks, symbolUpper, tF.side, qty, price); });
+            setStockMsg(ok ? ("\u2705 " + symbolUpper + " synced to AS Tracker Portfolio") : "\u26A0 Could not reach AS Tracker cloud \u2014 trade saved here, sync it manually later");
+            setTimeout(function () { setStockMsg(""); }, 5000);
+        }
+    }
+
+    function removeTrade(id) { updateDay({ trades: day.trades.filter(function (t) { return t.id !== id; }) }); }
+    function addMistake() { if (!mistakeText.trim()) return; updateDay({ mistakes: day.mistakes.concat([mistakeText.trim()]) }); setMistakeText(""); }
+    function removeMistake(i) { updateDay({ mistakes: day.mistakes.filter(function (_, idx) { return idx !== i; }) }); }
+    function addPlan() { if (!planText.trim()) return; updateDay({ tomorrowPlan: day.tomorrowPlan.concat([planText.trim()]) }); setPlanText(""); }
+    function removePlan(i) { updateDay({ tomorrowPlan: day.tomorrowPlan.filter(function (_, idx) { return idx !== i; }) }); }
+
+    var dayPnL = day.trades.reduce(function (s, t) { return s + (Number(t.pnl) || 0); }, 0);
+    var openIntraday = day.trades.filter(function (t) { return t.segment === "Intraday" && !t.exitPrice; });
+    var dates = Object.keys(journal).sort(function (a, b) { return b.localeCompare(a); });
+    var totalPnL = 0, profitDays = 0, lossDays = 0, totalTrades = 0;
+    dates.forEach(function (dt) {
+        var p = (journal[dt].trades || []).reduce(function (s, t) { return s + (Number(t.pnl) || 0); }, 0);
+        totalPnL += p;
+        if (p > 0) profitDays++; else if (p < 0) lossDays++;
+        totalTrades += (journal[dt].trades || []).length;
+    });
+
+    return React.createElement("div", { className: "slide-in", style: { paddingBottom: 40, maxWidth: 430, margin: "0 auto" } },
+        React.createElement("div", { style: { padding: "22px 20px 0", display: "flex", justifyContent: "space-between", alignItems: "flex-start" } },
+            React.createElement("div", null,
+                React.createElement("div", { style: { fontSize: 24, fontWeight: 900, letterSpacing: "-.01em" } },
+                    React.createElement("span", { style: { color: "#ff5370" } }, "Trade"),
+                    React.createElement("span", { style: { color: "rgba(255,255,255,.55)" } }, " "),
+                    React.createElement("span", { style: { background: "linear-gradient(90deg,#00f0dc,#7c3aed,#e040fb)", WebkitBackgroundClip: "text", WebkitTextFillColor: "transparent" } }, "JOURNAL")),
+                React.createElement("div", { style: { fontSize: 11, color: "rgba(255,255,255,.3)", marginTop: 2 } }, "synced with AS Tracker \u00B7 same cloud account")),
+            React.createElement("div", { style: { display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 6 } },
+                React.createElement("input", { type: "date", value: currentDate, max: today(), onChange: function (e) { setCurrentDate(e.target.value); }, style: { background: "rgba(255,255,255,.06)", border: "1px solid rgba(255,255,255,.1)", borderRadius: 10, padding: "8px 10px", color: "#e8edf5", fontSize: 12, fontFamily: "JetBrains Mono" } }),
+                React.createElement("button", { onClick: function () { setConfirmClear(true); }, style: { background: "none", border: "none", color: "rgba(255,83,112,.6)", fontSize: 10, fontWeight: 600 } }, "\uD83D\uDDD1 Clear all data"))),
+        React.createElement("div", { style: { padding: "6px 20px 0", fontSize: 11, minHeight: 16 } },
+            syncStatus === "saving" && React.createElement("span", { style: { color: "#00f0dc" } }, "Saving\u2026"),
+            syncStatus === "saved" && React.createElement("span", { style: { color: "#00c878" } }, "\u2713 Saved to cloud"),
+            syncStatus === "error" && React.createElement("span", { style: { color: "#ff5370" } }, "\u26A0 Save failed \u2014 check connection")),
+        React.createElement("div", { style: { display: "flex", gap: 7, padding: "10px 16px 0" } }, [["entry", "Today"], ["portfolio", "Portfolio"], ["history", "History"], ["stats", "Stats"]].map(function (pr) {
+            var id = pr[0], lbl = pr[1];
+            return React.createElement("button", { key: id, onClick: function () { setTab(id); }, style: { flex: 1, padding: "8px 4px", borderRadius: 11, border: "none", background: tab === id ? "rgba(0,240,220,.12)" : "rgba(255,255,255,.05)", color: tab === id ? "#00f0dc" : "rgba(255,255,255,.38)", fontSize: 12, fontWeight: 700, borderBottom: tab === id ? "2px solid #00f0dc" : "2px solid transparent" } }, lbl);
+        })),
+        tab === "entry" && React.createElement(React.Fragment, null,
+            React.createElement("div", { className: "glow-cyan", style: { margin: "14px 16px 0", background: dayPnL > 0 ? "linear-gradient(135deg,#00f0dc,#00b8d9)" : dayPnL < 0 ? "linear-gradient(135deg,#ff5370,#c0304a)" : "rgba(255,255,255,.04)", borderRadius: 20, padding: "18px 20px", position: "relative", overflow: "hidden" } },
+                React.createElement("div", { style: { position: "absolute", right: -18, top: -18, width: 85, height: 85, borderRadius: "50%", background: "rgba(255,255,255,.1)" } }),
+                React.createElement("div", { style: { fontSize: 11, color: dayPnL !== 0 ? "rgba(0,0,0,.5)" : "rgba(255,255,255,.4)", fontWeight: 700, letterSpacing: ".1em" } }, "TODAY'S NET P&L"),
+                React.createElement("div", { className: "mono", style: { fontSize: 28, fontWeight: 700, color: dayPnL !== 0 ? "#000d0c" : "#fff", margin: "4px 0" } }, (dayPnL >= 0 ? "+" : "") + fmtK(dayPnL)),
+                React.createElement("div", { style: { fontSize: 12, color: dayPnL !== 0 ? "rgba(0,0,0,.55)" : "rgba(255,255,255,.4)" } }, day.trades.length + " trades logged")),
+            openIntraday.length > 0 && React.createElement("div", { style: { margin: "10px 16px 0", background: "rgba(255,83,112,.1)", border: "1px solid rgba(255,83,112,.3)", borderRadius: 12, padding: "10px 14px", fontSize: 12, color: "#ff5370", fontWeight: 600 } },
+                "\u26A0 " + openIntraday.length + " intraday position(s) still OPEN \u2014 exit before close: " + openIntraday.map(function (t) { return t.symbol; }).join(", ")),
+            React.createElement("div", { style: { padding: "14px 16px 0" } },
+                React.createElement(Card, null,
+                    React.createElement("div", { style: { fontSize: 14, fontWeight: 700, marginBottom: 10 } }, "Add Trade"),
+                    React.createElement("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 } },
+                        React.createElement(FI, { label: "Symbol", value: tF.symbol, onChange: function (e) { setTF(Object.assign({}, tF, { symbol: e.target.value.toUpperCase() })); }, placeholder: "BAJFINANCE" }),
+                        React.createElement(FS, { label: "Side", value: tF.side, onChange: function (e) { setTF(Object.assign({}, tF, { side: e.target.value })); }, options: ["BUY", "SELL"] })),
+                    React.createElement("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 } },
+                        React.createElement(FI, { label: "Qty", type: "number", value: tF.qty, onChange: function (e) { setTF(Object.assign({}, tF, { qty: e.target.value })); } }),
+                        React.createElement(FI, { label: tF.segment === "Intraday" ? "Entry Price \u20B9" : "Price \u20B9", type: "number", value: tF.price, onChange: function (e) { setTF(Object.assign({}, tF, { price: e.target.value })); } })),
+                    React.createElement(FS, { label: "Segment", value: tF.segment, onChange: function (e) { setTF(Object.assign({}, tF, { segment: e.target.value, exitPrice: "" })); }, options: ["Intraday", "Delivery"] }),
+                    tF.segment === "Intraday" ? React.createElement(FI, { label: "Exit Price \u20B9 (open aite khaali)", type: "number", value: tF.exitPrice, onChange: function (e) { setTF(Object.assign({}, tF, { exitPrice: e.target.value })); } })
+                        : React.createElement("div", { style: { background: "rgba(0,240,220,.06)", border: "1px solid rgba(0,240,220,.16)", borderRadius: 9, padding: "9px 11px", marginBottom: 10, fontSize: 11, color: "rgba(0,240,220,.8)" } }, "Delivery trades sync automatically into your AS Tracker \u2192 Portfolio \u2192 Stocks."),
+                    React.createElement(FI, { label: "Notes (optional)", value: tF.notes, onChange: function (e) { setTF(Object.assign({}, tF, { notes: e.target.value })); } }),
+                    React.createElement(Btn, { onClick: addTrade }, "+ Add Trade"),
+                    stockMsg && React.createElement("div", { style: { fontSize: 11, color: stockMsg.indexOf("\u26A0") === 0 ? "#ff5370" : "#00c878", marginTop: 8, textAlign: "center" } }, stockMsg))),
+            day.trades.length > 0 && React.createElement("div", { style: { padding: "12px 16px 0" } },
+                day.trades.map(function (t) {
+                    var isOpen = t.segment === "Intraday" && !t.exitPrice;
+                    return React.createElement("div", { key: t.id, className: "fade-up", style: { background: isOpen ? "rgba(255,83,112,.08)" : "rgba(255,255,255,.03)", border: "1px solid " + (isOpen ? "rgba(255,83,112,.3)" : "rgba(255,255,255,.07)"), borderRadius: 13, padding: "11px 13px", marginBottom: 8 } },
+                        React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center" } },
+                            React.createElement("div", null,
+                                React.createElement("span", { style: { fontSize: 14, fontWeight: 700 } }, t.symbol),
+                                React.createElement("span", { style: { fontSize: 10, marginLeft: 8, padding: "2px 7px", borderRadius: 20, background: t.side === "BUY" ? "rgba(0,240,220,.15)" : "rgba(255,83,112,.15)", color: t.side === "BUY" ? "#00f0dc" : "#ff5370", fontWeight: 700 } }, t.side),
+                                React.createElement("span", { style: { fontSize: 10, marginLeft: 6, color: "rgba(255,255,255,.35)" } }, t.segment)),
+                            React.createElement("button", { onClick: function () { removeTrade(t.id); }, style: { background: "none", border: "none", color: "rgba(255,83,112,.6)", fontSize: 14 } }, "\u2715")),
+                        React.createElement("div", { style: { fontSize: 11, color: "rgba(255,255,255,.4)", marginTop: 4 } },
+                            t.qty + " qty @ \u20B9" + t.price + (t.exitPrice ? " \u2192 \u20B9" + t.exitPrice : (isOpen ? " (OPEN)" : ""))),
+                        t.pnl !== "" && React.createElement("div", { className: "mono", style: { fontSize: 13, fontWeight: 700, color: Number(t.pnl) >= 0 ? "#00f0dc" : "#ff5370", marginTop: 4 } }, (Number(t.pnl) >= 0 ? "+" : "") + fmtK(Number(t.pnl))),
+                        t.notes && React.createElement("div", { style: { fontSize: 11, color: "rgba(255,255,255,.3)", marginTop: 4 } }, t.notes));
+                })),
+            React.createElement("div", { style: { padding: "12px 16px 0" } },
+                React.createElement(Card, null,
+                    React.createElement("div", { style: { fontSize: 14, fontWeight: 700, marginBottom: 8, color: "#ff5370" } }, "Mistakes Today"),
+                    React.createElement("div", { style: { display: "flex", gap: 8, marginBottom: 8 } },
+                        React.createElement("input", { value: mistakeText, onChange: function (e) { setMistakeText(e.target.value); }, onKeyDown: function (e) { if (e.key === "Enter") addMistake(); }, placeholder: "e.g. stop-loss pettaledu", style: { flex: 1, background: "rgba(255,255,255,.06)", border: "1px solid rgba(255,255,255,.1)", borderRadius: 10, padding: "9px 11px", color: "#e8edf5", fontSize: 13 } }),
+                        React.createElement("button", { onClick: addMistake, style: { padding: "9px 14px", borderRadius: 10, background: "rgba(255,83,112,.15)", border: "1px solid rgba(255,83,112,.3)", color: "#ff5370", fontWeight: 700 } }, "+")),
+                    day.mistakes.length === 0 && React.createElement("div", { style: { fontSize: 11, color: "rgba(255,255,255,.25)" } }, "Emi mistakes ledu \u2014 nice."),
+                    day.mistakes.map(function (m, i) {
+                        return React.createElement("div", { key: i, style: { display: "flex", justifyContent: "space-between", padding: "7px 0", borderTop: "1px solid rgba(255,255,255,.05)" } },
+                            React.createElement("span", { style: { fontSize: 12, color: "rgba(255,255,255,.7)" } }, "\u2022 " + m),
+                            React.createElement("button", { onClick: function () { removeMistake(i); }, style: { background: "none", border: "none", color: "rgba(255,83,112,.5)" } }, "\u2715"));
+                    }))),
+            React.createElement("div", { style: { padding: "12px 16px 0" } },
+                React.createElement(Card, null,
+                    React.createElement("div", { style: { fontSize: 14, fontWeight: 700, marginBottom: 8, color: "#00f0dc" } }, "Tomorrow's Plan"),
+                    React.createElement("div", { style: { display: "flex", gap: 8, marginBottom: 8 } },
+                        React.createElement("input", { value: planText, onChange: function (e) { setPlanText(e.target.value); }, onKeyDown: function (e) { if (e.key === "Enter") addPlan(); }, placeholder: "e.g. JAINREC support chudali", style: { flex: 1, background: "rgba(255,255,255,.06)", border: "1px solid rgba(255,255,255,.1)", borderRadius: 10, padding: "9px 11px", color: "#e8edf5", fontSize: 13 } }),
+                        React.createElement("button", { onClick: addPlan, style: { padding: "9px 14px", borderRadius: 10, background: "rgba(0,240,220,.15)", border: "1px solid rgba(0,240,220,.3)", color: "#00f0dc", fontWeight: 700 } }, "+")),
+                    day.tomorrowPlan.length === 0 && React.createElement("div", { style: { fontSize: 11, color: "rgba(255,255,255,.25)" } }, "Plan set cheyaledu inka."),
+                    day.tomorrowPlan.map(function (p, i) {
+                        return React.createElement("div", { key: i, style: { display: "flex", justifyContent: "space-between", padding: "7px 0", borderTop: "1px solid rgba(255,255,255,.05)" } },
+                            React.createElement("span", { style: { fontSize: 12, color: "rgba(255,255,255,.7)" } }, "\u2022 " + p),
+                            React.createElement("button", { onClick: function () { removePlan(i); }, style: { background: "none", border: "none", color: "rgba(255,83,112,.5)" } }, "\u2715"));
+                    }))),
+            React.createElement("div", { style: { padding: "12px 16px 0" } },
+                React.createElement(Card, null,
+                    React.createElement("div", { style: { fontSize: 14, fontWeight: 700, marginBottom: 8 } }, "Day Summary"),
+                    React.createElement("textarea", { value: day.notes, onChange: function (e) { updateDay({ notes: e.target.value }); }, placeholder: "Market mood, discipline, emotions\u2026", rows: 4, style: { width: "100%", background: "rgba(255,255,255,.06)", border: "1px solid rgba(255,255,255,.1)", borderRadius: 10, padding: "10px 12px", color: "#e8edf5", fontSize: 13, fontFamily: "Outfit", resize: "vertical" } })))),
+        tab === "portfolio" && React.createElement(PortfolioTab, null),
+        tab === "history" && React.createElement("div", { style: { padding: "14px 16px 0" } },
+            dates.length === 0 ? React.createElement("div", { style: { fontSize: 12, color: "rgba(255,255,255,.3)" } }, "Inka e roju record cheyaledu.") :
+                dates.map(function (dt) {
+                    var p = (journal[dt].trades || []).reduce(function (s, t) { return s + (Number(t.pnl) || 0); }, 0);
+                    return React.createElement("div", { key: dt, className: "fade-up", onClick: function () { setCurrentDate(dt); setTab("entry"); }, style: { background: "rgba(255,255,255,.03)", border: "1px solid rgba(255,255,255,.07)", borderRadius: 13, padding: "12px 14px", marginBottom: 8, cursor: "pointer", display: "flex", justifyContent: "space-between", alignItems: "center" } },
+                        React.createElement("div", null,
+                            React.createElement("div", { style: { fontSize: 13, fontWeight: 700 } }, fmtDate(dt)),
+                            React.createElement("div", { style: { fontSize: 10, color: "rgba(255,255,255,.3)" } }, (journal[dt].trades || []).length + " trades \u00B7 " + (journal[dt].mistakes || []).length + " mistakes")),
+                        React.createElement("div", { className: "mono", style: { fontSize: 14, fontWeight: 700, color: p >= 0 ? "#00f0dc" : "#ff5370" } }, (p >= 0 ? "+" : "") + fmtK(p)));
+                })),
+        tab === "stats" && React.createElement("div", { style: { padding: "14px 16px 0", display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 } },
+            [["Total P&L", (totalPnL >= 0 ? "+" : "") + fmtK(totalPnL), totalPnL >= 0 ? "#00f0dc" : "#ff5370"],
+            ["Trading Days", dates.length, "#fff"],
+            ["Profit Days", profitDays, "#00f0dc"],
+            ["Loss Days", lossDays, "#ff5370"],
+            ["Total Trades", totalTrades, "#fff"],
+            ["Avg P&L/Day", dates.length ? (((totalPnL / dates.length) >= 0 ? "+" : "") + fmtK(totalPnL / dates.length)) : "\u20B90", "#e040fb"]].map(function (row) {
+                var l = row[0], v = row[1], c = row[2];
+                return React.createElement(Card, { key: l, style: { padding: "12px 14px" } },
+                    React.createElement("div", { style: { fontSize: 10, color: "rgba(255,255,255,.35)" } }, l),
+                    React.createElement("div", { className: "mono", style: { fontSize: 18, fontWeight: 700, color: c } }, v));
+            })),
+        confirmClear && React.createElement(ConfirmDelete, { label: "Anni rojula trades, mistakes, plans, notes DELETE avutayi. Ivi malli tirigi raavu.", onConfirm: clearAllJournalData, onCancel: function () { setConfirmClear(false); } }));
+}
+
+// ══════════════════════════════════════════════════════════════════════════
+// APP ROOT
+// ══════════════════════════════════════════════════════════════════════════
+function App() {
+    var dataS = useState(null); var setDataRaw = dataS[1]; var data = dataS[0];
+    var statusS = useState("idle"); var setStatus = statusS[1]; var status = statusS[0];
+    var saveTimer = useRef(null);
+    var isFirstLoad = useRef(true);
+
+    useEffect(function () {
+        loadJournal().then(function (cloud) { setDataRaw(cloud || { tradeJournal: {} }); });
+    }, []);
+
+    useEffect(function () {
+        if (!data) return;
+        if (isFirstLoad.current) { isFirstLoad.current = false; return; }
+        setStatus("saving");
+        clearTimeout(saveTimer.current);
+        saveTimer.current = setTimeout(function () {
+            saveJournal(data).then(function (ok) {
+                setStatus(ok ? "saved" : "error");
+                setTimeout(function () { setStatus("idle"); }, 2000);
+            });
+        }, 900);
+        return function () { clearTimeout(saveTimer.current); };
+    }, [data]);
+
+    function setData(updater) {
+        setDataRaw(function (prev) { return typeof updater === "function" ? updater(prev) : updater; });
+    }
+
+    if (!data) {
+        return React.createElement(React.Fragment, null,
+            React.createElement("style", null, G),
+            React.createElement("div", { style: { maxWidth: 430, margin: "0 auto", minHeight: "100vh", background: "#080b12", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 20 } },
+                React.createElement("div", { style: { fontSize: 26, fontWeight: 900 } },
+                    React.createElement("span", { style: { color: "#ff5370" } }, "Trade"),
+                    React.createElement("span", { style: { color: "rgba(255,255,255,.5)" } }, " "),
+                    React.createElement("span", { style: { background: "linear-gradient(90deg,#00f0dc,#7c3aed,#e040fb)", WebkitBackgroundClip: "text", WebkitTextFillColor: "transparent" } }, "JOURNAL")),
+                React.createElement("div", { style: { width: 40, height: 40, border: "3px solid rgba(0,240,220,.2)", borderTop: "3px solid #00f0dc", borderRadius: "50%", animation: "spin 0.9s linear infinite" } }),
+                React.createElement("div", { style: { fontSize: 13, color: "rgba(255,255,255,.3)" } }, "Loading\u2026"),
+                React.createElement("style", null, "@keyframes spin{to{transform:rotate(360deg)}}")));
+    }
+
+    return React.createElement(React.Fragment, null,
+        React.createElement("style", null, G),
+        React.createElement(JournalScreen, { data: data, setData: setData, syncStatus: status }));
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(React.createElement(App));
+
+  }catch(err){
+    window.__bootErr('The app code crashed on startup:\n\n'+((err&&err.message)||err)+(err&&err.stack?('\n\n'+String(err.stack).split('\n').slice(0,5).join('\n')):''));
+  }
+})();
+</script>
+</body>
+</html>
