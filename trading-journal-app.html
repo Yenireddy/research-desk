@@ -261,6 +261,7 @@ function PortfolioTab() {
     var pFetchingS = useState(false); var setPFetching = pFetchingS[1]; var pFetching = pFetchingS[0];
     var pProgressS = useState(null); var setPProgress = pProgressS[1]; var pProgress = pProgressS[0];
     var pMsgS = useState(""); var setPMsg = pMsgS[1]; var pMsg = pMsgS[0];
+    var pFailedIdsS = useState([]); var setPFailedIds = pFailedIdsS[1]; var pFailedIds = pFailedIdsS[0];
 
     useEffect(function () {
         loadStocksFromASTracker().then(function (list) { setStocks(list); setLoaded(true); });
@@ -355,13 +356,16 @@ function PortfolioTab() {
         var init = {};
         stocks.forEach(function (s) { init[s.id] = ""; });
         setPriceInputs(init);
+        setPFailedIds([]);
         setPMsg("");
         setShowPrices(true);
     }
     async function autoFetchPrices() {
         setPFetching(true);
+        setPFailedIds([]);
         var filled = Object.assign({}, priceInputs);
         var done = 0, failed = 0;
+        var failedIds = [];
         for (var i = 0; i < stocks.length; i++) {
             var s = stocks[i];
             var sym = String(s.symbol || "").trim();
@@ -369,14 +373,15 @@ function PortfolioTab() {
             if (sym) {
                 var ysym = sym.indexOf(".") >= 0 ? sym : sym + ".NS";
                 var px = await getLivePrice(ysym);
-                if (px) { filled[s.id] = String(px); done++; } else failed++;
-            } else failed++;
+                if (px) { filled[s.id] = String(px); done++; } else { failed++; failedIds.push(s.id); }
+            } else { failed++; failedIds.push(s.id); }
             setPriceInputs(Object.assign({}, filled));
+            setPFailedIds(failedIds.slice());
             if (i < stocks.length - 1) await new Promise(function (r) { setTimeout(r, 250); });
         }
         setPProgress(null);
         setPFetching(false);
-        setPMsg(done > 0 ? ("\u2705 Fetched " + done + (failed ? (", " + failed + " not found \u2014 edit those manually below") : "") ) : "\u26A0 Couldn't reach the price service. Enter manually below or try again.");
+        setPMsg(done > 0 ? ("\u2705 Fetched " + done + (failed ? (", " + failed + " marked red below \u2014 enter manually") : "")) : "\u26A0 Couldn't reach the price service. Enter manually below (marked red) or try again.");
     }
     function savePrices() {
         var next = stocks.map(function (s) {
@@ -512,11 +517,13 @@ function PortfolioTab() {
                 pFetching && pProgress && React.createElement("div", { style: { fontSize: 11, color: "rgba(255,255,255,.5)", marginTop: 8, textAlign: "center" } }, pProgress.done + "/" + pProgress.total + " \u00B7 " + pProgress.symbol),
                 pMsg && React.createElement("div", { style: { fontSize: 11, color: "rgba(255,255,255,.62)", marginTop: 9, textAlign: "center" } }, pMsg)),
             stocks.map(function (s) {
-                return React.createElement("div", { key: s.id, style: { marginBottom: 10, background: "rgba(255,255,255,.03)", border: "1px solid rgba(255,255,255,.07)", borderRadius: 12, padding: "10px 12px" } },
+                var isFailed = pFailedIds.indexOf(s.id) !== -1;
+                return React.createElement("div", { key: s.id, style: { marginBottom: 10, background: isFailed ? "rgba(255,83,112,.08)" : "rgba(255,255,255,.03)", border: "1px solid " + (isFailed ? "rgba(255,83,112,.45)" : "rgba(255,255,255,.07)"), borderRadius: 12, padding: "10px 12px" } },
                     React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 } },
-                        React.createElement("span", { style: { fontSize: 13, fontWeight: 700, color: "#e8edf5" } }, s.symbol),
+                        React.createElement("span", { style: { fontSize: 13, fontWeight: 700, color: isFailed ? "#ff5370" : "#e8edf5" } }, (isFailed ? "\u26A0 " : "") + s.symbol),
                         React.createElement("span", { style: { fontSize: 10, color: "rgba(255,255,255,.35)" } }, "Prev: \u20B9" + (s.currentPrice || s.avgPrice))),
-                    React.createElement("input", { type: "number", placeholder: "Enter / edit CMP", value: priceInputs[s.id] || "", onChange: function (e) { var v = e.target.value; setPriceInputs(function (p) { var n = Object.assign({}, p); n[s.id] = v; return n; }); }, style: { width: "100%", background: "rgba(255,255,255,.06)", border: "1px solid rgba(255,255,255,.1)", borderRadius: 9, padding: "8px 10px", color: "#fff", fontSize: 13, fontFamily: "JetBrains Mono" } }));
+                    isFailed && React.createElement("div", { style: { fontSize: 10, color: "#ff5370", marginBottom: 6 } }, "\u26A0 CMP దొరకలేదు \u2014 ఇక్కడ manual గా enter చెయ్యి"),
+                    React.createElement("input", { type: "number", placeholder: "Enter / edit CMP", value: priceInputs[s.id] || "", onChange: function (e) { var v = e.target.value; setPriceInputs(function (p) { var n = Object.assign({}, p); n[s.id] = v; return n; }); }, style: { width: "100%", background: "rgba(255,255,255,.06)", border: "1px solid " + (isFailed ? "rgba(255,83,112,.4)" : "rgba(255,255,255,.1)"), borderRadius: 9, padding: "8px 10px", color: "#fff", fontSize: 13, fontFamily: "JetBrains Mono" } }));
             }),
             React.createElement(Btn, { onClick: savePrices, style: { marginTop: 8 } }, "\u2705 Save Prices")),
 
@@ -534,7 +541,8 @@ function JournalScreen(props) {
     var tFS = useState({ symbol: "", side: "BUY", qty: "", price: "", exitPrice: "", segment: "Intraday", notes: "" });
     var setTF = tFS[1]; var tF = tFS[0];
     var mistakeS = useState(""); var setMistakeText = mistakeS[1]; var mistakeText = mistakeS[0];
-    var planS = useState(""); var setPlanText = planS[1]; var planText = planS[0];
+    var planFormS = useState({ symbol: "", whatToCheck: "", whatToDo: "", notes: "" }); var setPlanForm = planFormS[1]; var planForm = planFormS[0];
+    var editPlanS = useState(null); var setEditPlan = editPlanS[1]; var editPlan = editPlanS[0];
     var confirmDelS = useState(null); var setConfirmDel = confirmDelS[1]; var confirmDel = confirmDelS[0];
     var stockMsgS = useState(""); var setStockMsg = stockMsgS[1]; var stockMsg = stockMsgS[0];
     var confirmClearS = useState(false); var setConfirmClear = confirmClearS[1]; var confirmClear = confirmClearS[0];
@@ -600,8 +608,22 @@ function JournalScreen(props) {
     function removeTrade(id) { updateDay({ trades: day.trades.filter(function (t) { return t.id !== id; }) }); }
     function addMistake() { if (!mistakeText.trim()) return; updateDay({ mistakes: day.mistakes.concat([mistakeText.trim()]) }); setMistakeText(""); }
     function removeMistake(i) { updateDay({ mistakes: day.mistakes.filter(function (_, idx) { return idx !== i; }) }); }
-    function addPlan() { if (!planText.trim()) return; updateDay({ tomorrowPlan: day.tomorrowPlan.concat([planText.trim()]) }); setPlanText(""); }
-    function removePlan(i) { updateDay({ tomorrowPlan: day.tomorrowPlan.filter(function (_, idx) { return idx !== i; }) }); }
+    function addPlan() {
+        if (!planForm.symbol.trim() && !planForm.whatToCheck.trim() && !planForm.whatToDo.trim()) return;
+        var entry = { id: uid(), symbol: planForm.symbol.trim().toUpperCase(), whatToCheck: planForm.whatToCheck.trim(), whatToDo: planForm.whatToDo.trim(), notes: planForm.notes.trim() };
+        updateDay({ tomorrowPlan: day.tomorrowPlan.concat([entry]) });
+        setPlanForm({ symbol: "", whatToCheck: "", whatToDo: "", notes: "" });
+    }
+    function removePlan(id) { updateDay({ tomorrowPlan: day.tomorrowPlan.filter(function (p) { return (p.id || p) !== id; }) }); }
+    function saveEditPlan() {
+        var next = day.tomorrowPlan.map(function (p) {
+            var pid = p.id || p;
+            if (pid !== editPlan.id) return p;
+            return { id: editPlan.id, symbol: editPlan.symbol.trim().toUpperCase(), whatToCheck: editPlan.whatToCheck.trim(), whatToDo: editPlan.whatToDo.trim(), notes: editPlan.notes.trim() };
+        });
+        updateDay({ tomorrowPlan: next });
+        setEditPlan(null);
+    }
 
     var dayPnL = day.trades.reduce(function (s, t) { return s + (Number(t.pnl) || 0); }, 0);
     var openIntraday = day.trades.filter(function (t) { return t.segment === "Intraday" && !t.exitPrice; });
@@ -629,7 +651,7 @@ function JournalScreen(props) {
             syncStatus === "saving" && React.createElement("span", { style: { color: "#00f0dc" } }, "Saving\u2026"),
             syncStatus === "saved" && React.createElement("span", { style: { color: "#00c878" } }, "\u2713 Saved to cloud"),
             syncStatus === "error" && React.createElement("span", { style: { color: "#ff5370" } }, "\u26A0 Save failed \u2014 check connection")),
-        React.createElement("div", { style: { display: "flex", gap: 7, padding: "10px 16px 0" } }, [["entry", "Today"], ["portfolio", "Portfolio"], ["history", "History"], ["stats", "Stats"]].map(function (pr) {
+        React.createElement("div", { style: { display: "flex", gap: 7, padding: "10px 16px 0", flexWrap: "wrap" } }, [["entry", "Today"], ["portfolio", "Portfolio"], ["plan", "Plan"], ["history", "History"], ["stats", "Stats"]].map(function (pr) {
             var id = pr[0], lbl = pr[1];
             return React.createElement("button", { key: id, onClick: function () { setTab(id); }, style: { flex: 1, padding: "8px 4px", borderRadius: 11, border: "none", background: tab === id ? "rgba(0,240,220,.12)" : "rgba(255,255,255,.05)", color: tab === id ? "#00f0dc" : "rgba(255,255,255,.38)", fontSize: 12, fontWeight: 700, borderBottom: tab === id ? "2px solid #00f0dc" : "2px solid transparent" } }, lbl);
         })),
@@ -684,22 +706,65 @@ function JournalScreen(props) {
                             React.createElement("button", { onClick: function () { removeMistake(i); }, style: { background: "none", border: "none", color: "rgba(255,83,112,.5)" } }, "\u2715"));
                     }))),
             React.createElement("div", { style: { padding: "12px 16px 0" } },
-                React.createElement(Card, null,
-                    React.createElement("div", { style: { fontSize: 14, fontWeight: 700, marginBottom: 8, color: "#00f0dc" } }, "Tomorrow's Plan"),
-                    React.createElement("div", { style: { display: "flex", gap: 8, marginBottom: 8 } },
-                        React.createElement("input", { value: planText, onChange: function (e) { setPlanText(e.target.value); }, onKeyDown: function (e) { if (e.key === "Enter") addPlan(); }, placeholder: "e.g. JAINREC support chudali", style: { flex: 1, background: "rgba(255,255,255,.06)", border: "1px solid rgba(255,255,255,.1)", borderRadius: 10, padding: "9px 11px", color: "#e8edf5", fontSize: 13 } }),
-                        React.createElement("button", { onClick: addPlan, style: { padding: "9px 14px", borderRadius: 10, background: "rgba(0,240,220,.15)", border: "1px solid rgba(0,240,220,.3)", color: "#00f0dc", fontWeight: 700 } }, "+")),
-                    day.tomorrowPlan.length === 0 && React.createElement("div", { style: { fontSize: 11, color: "rgba(255,255,255,.25)" } }, "Plan set cheyaledu inka."),
-                    day.tomorrowPlan.map(function (p, i) {
-                        return React.createElement("div", { key: i, style: { display: "flex", justifyContent: "space-between", padding: "7px 0", borderTop: "1px solid rgba(255,255,255,.05)" } },
-                            React.createElement("span", { style: { fontSize: 12, color: "rgba(255,255,255,.7)" } }, "\u2022 " + p),
-                            React.createElement("button", { onClick: function () { removePlan(i); }, style: { background: "none", border: "none", color: "rgba(255,83,112,.5)" } }, "\u2715"));
-                    }))),
+                React.createElement("div", { onClick: function () { setTab("plan"); }, style: { background: "rgba(0,240,220,.06)", border: "1px solid rgba(0,240,220,.2)", borderRadius: 15, padding: "13px 16px", cursor: "pointer", display: "flex", justifyContent: "space-between", alignItems: "center" } },
+                    React.createElement("div", null,
+                        React.createElement("div", { style: { fontSize: 14, fontWeight: 700, color: "#00f0dc" } }, "\uD83D\uDCD3 Tomorrow's Plan"),
+                        React.createElement("div", { style: { fontSize: 10, color: "rgba(255,255,255,.35)", marginTop: 2 } }, day.tomorrowPlan.length + " stock" + (day.tomorrowPlan.length !== 1 ? "s" : "") + " planned \u2014 stock-by-stock detailed page")),
+                    React.createElement("span", { style: { color: "#00f0dc", fontSize: 18 } }, "\u203A"))),
             React.createElement("div", { style: { padding: "12px 16px 0" } },
                 React.createElement(Card, null,
                     React.createElement("div", { style: { fontSize: 14, fontWeight: 700, marginBottom: 8 } }, "Day Summary"),
                     React.createElement("textarea", { value: day.notes, onChange: function (e) { updateDay({ notes: e.target.value }); }, placeholder: "Market mood, discipline, emotions\u2026", rows: 4, style: { width: "100%", background: "rgba(255,255,255,.06)", border: "1px solid rgba(255,255,255,.1)", borderRadius: 10, padding: "10px 12px", color: "#e8edf5", fontSize: 13, fontFamily: "Outfit", resize: "vertical" } })))),
         tab === "portfolio" && React.createElement(PortfolioTab, null),
+        tab === "plan" && React.createElement("div", { style: { padding: "14px 16px 0" } },
+            React.createElement(Card, { style: { marginBottom: 14 } },
+                React.createElement("div", { style: { fontSize: 14, fontWeight: 700, marginBottom: 3, color: "#00f0dc" } }, "\uD83D\uDCD3 Add Plan Entry"),
+                React.createElement("div", { style: { fontSize: 10, color: "rgba(255,255,255,.35)", marginBottom: 10 } }, "Prathi stock ki separate ga \u2014 ye stock, em chudali, em cheyali."),
+                React.createElement(FI, { label: "Stock Symbol", value: planForm.symbol, onChange: function (e) { setPlanForm(Object.assign({}, planForm, { symbol: e.target.value.toUpperCase() })); }, placeholder: "JAINREC" }),
+                React.createElement("div", null,
+                    React.createElement("div", { style: { fontSize: 10, color: "rgba(255,255,255,.35)", marginBottom: 3, fontWeight: 600, letterSpacing: ".07em", textTransform: "uppercase" } }, "Em chudali (what to check)"),
+                    React.createElement("textarea", { value: planForm.whatToCheck, onChange: function (e) { setPlanForm(Object.assign({}, planForm, { whatToCheck: e.target.value })); }, placeholder: "e.g. support level \u20B9310 daggara hold avutunda ledha chudali, volume ela vundo chudali", rows: 2, style: { width: "100%", background: "rgba(255,255,255,.06)", border: "1px solid rgba(255,255,255,.1)", borderRadius: 12, padding: "11px 13px", color: "#e8edf5", fontSize: 13, fontFamily: "Outfit", resize: "vertical", marginBottom: 10 } })),
+                React.createElement("div", null,
+                    React.createElement("div", { style: { fontSize: 10, color: "rgba(255,255,255,.35)", marginBottom: 3, fontWeight: 600, letterSpacing: ".07em", textTransform: "uppercase" } }, "Em cheyali (what to do)"),
+                    React.createElement("textarea", { value: planForm.whatToDo, onChange: function (e) { setPlanForm(Object.assign({}, planForm, { whatToDo: e.target.value })); }, placeholder: "e.g. breakout above \u20B9320 aithe entry, stop-loss \u20B9305", rows: 2, style: { width: "100%", background: "rgba(255,255,255,.06)", border: "1px solid rgba(255,255,255,.1)", borderRadius: 12, padding: "11px 13px", color: "#e8edf5", fontSize: 13, fontFamily: "Outfit", resize: "vertical", marginBottom: 10 } })),
+                React.createElement(FI, { label: "Notes (optional)", value: planForm.notes, onChange: function (e) { setPlanForm(Object.assign({}, planForm, { notes: e.target.value })); } }),
+                React.createElement(Btn, { onClick: addPlan }, "+ Add to Plan")),
+            day.tomorrowPlan.length === 0 && React.createElement("div", { style: { fontSize: 12, color: "rgba(255,255,255,.3)", textAlign: "center", padding: "16px 0" } }, "Inka plan set cheyaledu."),
+            day.tomorrowPlan.map(function (p, i) {
+                var isOld = typeof p === "string";
+                var pid = isOld ? p : p.id;
+                var isEditing = editPlan && editPlan.id === pid;
+                if (isEditing) {
+                    return React.createElement("div", { key: pid || i, className: "fade-up", style: { background: "rgba(0,240,220,.05)", border: "1px solid rgba(0,240,220,.3)", borderRadius: 15, padding: "13px", marginBottom: 10 } },
+                        React.createElement(FI, { label: "Stock Symbol", value: editPlan.symbol, onChange: function (e) { setEditPlan(Object.assign({}, editPlan, { symbol: e.target.value.toUpperCase() })); } }),
+                        React.createElement("div", null,
+                            React.createElement("div", { style: { fontSize: 10, color: "rgba(255,255,255,.35)", marginBottom: 3, fontWeight: 600, letterSpacing: ".07em", textTransform: "uppercase" } }, "Em chudali"),
+                            React.createElement("textarea", { value: editPlan.whatToCheck, onChange: function (e) { setEditPlan(Object.assign({}, editPlan, { whatToCheck: e.target.value })); }, rows: 2, style: { width: "100%", background: "rgba(255,255,255,.06)", border: "1px solid rgba(255,255,255,.1)", borderRadius: 10, padding: "9px 11px", color: "#e8edf5", fontSize: 13, marginBottom: 8 } })),
+                        React.createElement("div", null,
+                            React.createElement("div", { style: { fontSize: 10, color: "rgba(255,255,255,.35)", marginBottom: 3, fontWeight: 600, letterSpacing: ".07em", textTransform: "uppercase" } }, "Em cheyali"),
+                            React.createElement("textarea", { value: editPlan.whatToDo, onChange: function (e) { setEditPlan(Object.assign({}, editPlan, { whatToDo: e.target.value })); }, rows: 2, style: { width: "100%", background: "rgba(255,255,255,.06)", border: "1px solid rgba(255,255,255,.1)", borderRadius: 10, padding: "9px 11px", color: "#e8edf5", fontSize: 13, marginBottom: 8 } })),
+                        React.createElement("div", { style: { display: "flex", gap: 8 } },
+                            React.createElement("button", { onClick: saveEditPlan, style: { flex: 1, padding: "9px", borderRadius: 9, background: "rgba(0,240,220,.15)", border: "1px solid rgba(0,240,220,.3)", color: "#00f0dc", fontWeight: 700 } }, "\u2713 Save"),
+                            React.createElement("button", { onClick: function () { setEditPlan(null); }, style: { flex: 1, padding: "9px", borderRadius: 9, background: "rgba(255,255,255,.06)", border: "none", color: "rgba(255,255,255,.5)", fontWeight: 700 } }, "Cancel")));
+                }
+                if (isOld) {
+                    return React.createElement("div", { key: i, className: "fade-up", style: { background: "rgba(255,255,255,.03)", border: "1px solid rgba(255,255,255,.07)", borderRadius: 13, padding: "12px 14px", marginBottom: 9 } },
+                        React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10 } },
+                            React.createElement("span", { style: { fontSize: 12, color: "rgba(255,255,255,.7)" } }, p),
+                            React.createElement("button", { onClick: function () { removePlan(p); }, style: { background: "none", border: "none", color: "rgba(255,83,112,.5)" } }, "\u2715")));
+                }
+                return React.createElement("div", { key: pid, className: "fade-up", style: { background: "rgba(255,255,255,.03)", border: "1px solid rgba(255,255,255,.07)", borderRadius: 15, padding: "13px 15px", marginBottom: 10 } },
+                    React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "flex-start" } },
+                        React.createElement("span", { style: { fontSize: 15, fontWeight: 800, color: "#00f0dc" } }, p.symbol || "(general)"),
+                        React.createElement("div", { style: { display: "flex", gap: 10 } },
+                            React.createElement("button", { onClick: function () { setEditPlan({ id: pid, symbol: p.symbol, whatToCheck: p.whatToCheck, whatToDo: p.whatToDo, notes: p.notes || "" }); }, style: { background: "none", border: "none", color: "rgba(0,240,220,.7)", fontSize: 13 } }, "\u270F"),
+                            React.createElement("button", { onClick: function () { removePlan(pid); }, style: { background: "none", border: "none", color: "rgba(255,83,112,.6)", fontSize: 13 } }, "\u2715"))),
+                    p.whatToCheck && React.createElement("div", { style: { fontSize: 12, color: "rgba(255,255,255,.7)", marginTop: 6 } },
+                        React.createElement("span", { style: { color: "rgba(255,255,255,.35)" } }, "\uD83D\uDC41 Em chudali: "), p.whatToCheck),
+                    p.whatToDo && React.createElement("div", { style: { fontSize: 12, color: "rgba(255,255,255,.7)", marginTop: 4 } },
+                        React.createElement("span", { style: { color: "rgba(255,255,255,.35)" } }, "\uD83C\uDFAF Em cheyali: "), p.whatToDo),
+                    p.notes && React.createElement("div", { style: { fontSize: 11, color: "rgba(255,255,255,.4)", marginTop: 4, fontStyle: "italic" } }, p.notes));
+            })),
         tab === "history" && React.createElement("div", { style: { padding: "14px 16px 0" } },
             dates.length === 0 ? React.createElement("div", { style: { fontSize: 12, color: "rgba(255,255,255,.3)" } }, "Inka e roju record cheyaledu.") :
                 dates.map(function (dt) {
