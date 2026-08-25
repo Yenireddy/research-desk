@@ -227,6 +227,12 @@ function ConfirmDelete(p) {
                 React.createElement("button", { onClick: p.onConfirm, style: { flex: 1, padding: "12px", borderRadius: 12, background: "linear-gradient(135deg,#ff5370,#ff5370cc)", border: "none", color: "#fff", fontSize: 14, fontWeight: 700 } }, "Delete"))));
 }
 
+function ActionBar(p) {
+    return React.createElement("div", { style: { display: "flex", gap: 8, marginTop: 9, paddingTop: 9, borderTop: "1px solid rgba(255,255,255,.06)" } },
+        React.createElement("button", { onClick: p.onEdit, style: { flex: 1, padding: "7px", borderRadius: 9, background: "rgba(0,240,220,.1)", border: "1px solid rgba(0,240,220,.2)", color: "#00f0dc", fontSize: 11, fontWeight: 700 } }, "\u270F Edit"),
+        React.createElement("button", { onClick: p.onDelete, style: { flex: 1, padding: "7px", borderRadius: 9, background: "rgba(255,83,112,.1)", border: "1px solid rgba(255,83,112,.2)", color: "#ff5370", fontSize: 11, fontWeight: 700 } }, "\uD83D\uDDD1 Delete"));
+}
+
 var emptyDay = { capitalStart: "", trades: [], mistakes: [], tomorrowPlan: [], notes: "" };
 
 // ══════════════════════════════════════════════════════════════════════════
@@ -235,25 +241,26 @@ var emptyDay = { capitalStart: "", trades: [], mistakes: [], tomorrowPlan: [], n
 function PortfolioTab() {
     var loadedS = useState(false); var setLoaded = loadedS[1]; var loaded = loadedS[0];
     var stocksS = useState([]); var setStocks = stocksS[1]; var stocks = stocksS[0];
-    var refreshingS = useState(false); var setRefreshing = refreshingS[1]; var refreshing = refreshingS[0];
-    var progressS = useState(null); var setProgress = progressS[1]; var progress = progressS[0];
     var msgS = useState(""); var setMsg = msgS[1]; var msg = msgS[0];
-    var showBulkS = useState(false); var setShowBulk = showBulkS[1]; var showBulk = showBulkS[0];
+    var queryS = useState(""); var setQuery = queryS[1]; var query = queryS[0];
+    var sortByS = useState("value"); var setSortBy = sortByS[1]; var sortBy = sortByS[0];
+    var openRowS = useState(null); var setOpenRow = openRowS[1]; var openRow = openRowS[0];
+
+    var showAddS = useState(false); var setShowAdd = showAddS[1]; var showAdd = showAddS[0];
+    var addModeS = useState("single"); var setAddMode = addModeS[1]; var addMode = addModeS[0];
+    var formS = useState({ symbol: "", qty: "", avgPrice: "", sector: "Other" }); var setForm = formS[1]; var form = formS[0];
     var bulkTextS = useState(""); var setBulkText = bulkTextS[1]; var bulkText = bulkTextS[0];
     var replaceAllS = useState(true); var setReplaceAll = replaceAllS[1]; var replaceAll = replaceAllS[0];
-    var formS = useState({ symbol: "", qty: "", avgPrice: "", sector: "Other" }); var setForm = formS[1]; var form = formS[0];
-    var editIdS = useState(null); var setEditId = editIdS[1]; var editId = editIdS[0];
-    var editFormS = useState(null); var setEditForm = editFormS[1]; var editForm = editFormS[0];
+
+    var editStockS = useState(null); var setEditStock = editStockS[1]; var editStock = editStockS[0];
     var confirmDelS = useState(null); var setConfirmDel = confirmDelS[1]; var confirmDel = confirmDelS[0];
     var confirmClearAllS = useState(false); var setConfirmClearAll = confirmClearAllS[1]; var confirmClearAll = confirmClearAllS[0];
-    var failedSymbolsS = useState([]); var setFailedSymbols = failedSymbolsS[1]; var failedSymbols = failedSymbolsS[0];
 
-    function clearPortfolio() {
-        persist([]);
-        setConfirmClearAll(false);
-        setMsg("\u2705 Portfolio cleared \u2014 add fresh stocks below");
-        setTimeout(function () { setMsg(""); }, 4000);
-    }
+    var showPricesS = useState(false); var setShowPrices = showPricesS[1]; var showPrices = showPricesS[0];
+    var priceInputsS = useState({}); var setPriceInputs = priceInputsS[1]; var priceInputs = priceInputsS[0];
+    var pFetchingS = useState(false); var setPFetching = pFetchingS[1]; var pFetching = pFetchingS[0];
+    var pProgressS = useState(null); var setPProgress = pProgressS[1]; var pProgress = pProgressS[0];
+    var pMsgS = useState(""); var setPMsg = pMsgS[1]; var pMsg = pMsgS[0];
 
     useEffect(function () {
         loadStocksFromASTracker().then(function (list) { setStocks(list); setLoaded(true); });
@@ -263,6 +270,8 @@ function PortfolioTab() {
         setStocks(nextStocks);
         await syncStocksToASTracker(function () { return nextStocks; });
     }
+
+    function tapToggle(id) { setOpenRow(function (o) { return o === id ? null : id; }); }
 
     function addStock() {
         if (!form.symbol || !form.qty) return;
@@ -281,6 +290,7 @@ function PortfolioTab() {
         }
         persist(next);
         setForm({ symbol: "", qty: "", avgPrice: "", sector: "Other" });
+        setShowAdd(false);
     }
 
     function parseBulk(raw) {
@@ -304,7 +314,6 @@ function PortfolioTab() {
         if (!rows.length) { setMsg("\u26A0 No valid rows found. Format: Symbol, Qty, AvgPrice, Sector"); return; }
         var next;
         if (replaceAll) {
-            // Trade Journal is the base — wipe AS Tracker's existing stocks and set exactly this list.
             next = rows.map(function (r) { return { id: uid(), symbol: r.symbol, name: r.symbol, qty: r.qty, avgPrice: r.avgPrice, currentPrice: r.avgPrice, sector: r.sector }; });
         } else {
             next = stocks.slice();
@@ -321,100 +330,120 @@ function PortfolioTab() {
         persist(next);
         setMsg(replaceAll ? ("\u2705 Portfolio replaced \u2014 " + rows.length + " stocks (base = this list)") : ("\u2705 " + rows.length + " stocks imported/updated"));
         setBulkText("");
-        setShowBulk(false);
+        setShowAdd(false);
+        setTimeout(function () { setMsg(""); }, 4000);
+    }
+
+    function clearPortfolio() {
+        persist([]);
+        setConfirmClearAll(false);
+        setShowAdd(false);
+        setMsg("\u2705 Portfolio cleared \u2014 add fresh stocks");
         setTimeout(function () { setMsg(""); }, 4000);
     }
 
     function removeStock(id) { persist(stocks.filter(function (s) { return s.id !== id; })); setConfirmDel(null); }
-    function startEdit(s) { setEditId(s.id); setEditForm({ symbol: s.symbol, qty: String(s.qty), avgPrice: String(s.avgPrice), sector: s.sector || "Other" }); }
-    function saveEdit() {
-        var next = stocks.map(function (s) { return s.id === editId ? Object.assign({}, s, { symbol: editForm.symbol.toUpperCase(), name: editForm.symbol.toUpperCase(), qty: Number(editForm.qty), avgPrice: Number(editForm.avgPrice), sector: editForm.sector }) : s; });
+    function saveEditStock() {
+        if (!editStock.symbol || !editStock.qty) return;
+        var next = stocks.map(function (s) { return s.id === editStock.id ? Object.assign({}, s, { symbol: editStock.symbol.toUpperCase(), name: editStock.symbol.toUpperCase(), qty: Number(editStock.qty), avgPrice: Number(editStock.avgPrice), currentPrice: Number(editStock.currentPrice || editStock.avgPrice), sector: editStock.sector }) : s; });
         persist(next);
-        setEditId(null); setEditForm(null);
+        setEditStock(null);
     }
 
-    async function refreshCMP(onlySymbols) {
-        if (!stocks.length) return;
-        setRefreshing(true);
-        var updated = stocks.slice();
+    // ── Update Prices modal ──
+    function openPricesModal() {
+        var init = {};
+        stocks.forEach(function (s) { init[s.id] = ""; });
+        setPriceInputs(init);
+        setPMsg("");
+        setShowPrices(true);
+    }
+    async function autoFetchPrices() {
+        setPFetching(true);
+        var filled = Object.assign({}, priceInputs);
         var done = 0, failed = 0;
-        var failedList = [];
-        var targets = onlySymbols ? updated.filter(function (s) { return onlySymbols.indexOf(String(s.symbol || "").toUpperCase()) !== -1; }) : updated;
-        for (var t = 0; t < targets.length; t++) {
-            var sym = String(targets[t].symbol || "").trim();
-            var idxInUpdated = updated.indexOf(targets[t]);
-            setProgress({ done: t, total: targets.length, symbol: sym });
+        for (var i = 0; i < stocks.length; i++) {
+            var s = stocks[i];
+            var sym = String(s.symbol || "").trim();
+            setPProgress({ done: i, total: stocks.length, symbol: sym });
             if (sym) {
                 var ysym = sym.indexOf(".") >= 0 ? sym : sym + ".NS";
                 var px = await getLivePrice(ysym);
-                if (px) { updated[idxInUpdated] = Object.assign({}, updated[idxInUpdated], { currentPrice: px }); done++; }
-                else { failed++; failedList.push(sym.toUpperCase()); }
-            } else { failed++; }
-            if (t < targets.length - 1) await new Promise(function (r) { setTimeout(r, 250); });
+                if (px) { filled[s.id] = String(px); done++; } else failed++;
+            } else failed++;
+            setPriceInputs(Object.assign({}, filled));
+            if (i < stocks.length - 1) await new Promise(function (r) { setTimeout(r, 250); });
         }
-        setProgress(null);
-        await persist(updated);
-        setRefreshing(false);
-        setFailedSymbols(failedList);
-        setMsg(done > 0 ? ("\u2705 Updated " + done + " stock" + (done !== 1 ? "s" : "") + (failed ? (", " + failed + " not found") : "")) : "\u26A0 Couldn't reach the price service. Try again in a minute.");
-        setTimeout(function () { setMsg(""); }, 6000);
+        setPProgress(null);
+        setPFetching(false);
+        setPMsg(done > 0 ? ("\u2705 Fetched " + done + (failed ? (", " + failed + " not found \u2014 edit those manually below") : "") ) : "\u26A0 Couldn't reach the price service. Enter manually below or try again.");
+    }
+    function savePrices() {
+        var next = stocks.map(function (s) {
+            var v = priceInputs[s.id];
+            if (v !== undefined && v !== "" && !isNaN(Number(v))) return Object.assign({}, s, { currentPrice: Number(v) });
+            return s;
+        });
+        persist(next);
+        setShowPrices(false);
+        setMsg("\u2705 Prices saved");
+        setTimeout(function () { setMsg(""); }, 3000);
     }
 
     var totalInvested = stocks.reduce(function (s, st) { return s + st.qty * st.avgPrice; }, 0);
     var totalCurrent = stocks.reduce(function (s, st) { return s + st.qty * (st.currentPrice || st.avgPrice); }, 0);
     var totalGain = totalCurrent - totalInvested;
 
+    var q = query.trim().toLowerCase();
+    var view = stocks.filter(function (s) { return !q || String(s.symbol || "").toLowerCase().indexOf(q) !== -1; });
+    view = view.slice();
+    if (sortBy === "name") view.sort(function (a, b) { return String(a.symbol).localeCompare(String(b.symbol)); });
+    else if (sortBy === "gain") view.sort(function (a, b) {
+        var ga = a.avgPrice ? (((a.currentPrice || a.avgPrice) - a.avgPrice) / a.avgPrice) : 0;
+        var gb = b.avgPrice ? (((b.currentPrice || b.avgPrice) - b.avgPrice) / b.avgPrice) : 0;
+        return gb - ga;
+    });
+    else view.sort(function (a, b) { return (b.qty * (b.currentPrice || b.avgPrice)) - (a.qty * (a.currentPrice || a.avgPrice)); });
+
     if (!loaded) {
         return React.createElement("div", { style: { padding: "40px 20px", textAlign: "center", color: "rgba(255,255,255,.3)", fontSize: 13 } }, "Loading portfolio\u2026");
     }
 
     return React.createElement("div", { style: { padding: "14px 16px 0" } },
-        React.createElement("div", { className: "glow-cyan", style: { background: "linear-gradient(135deg,#00f0dc,#00b8d9)", borderRadius: 20, padding: "16px 20px", position: "relative", overflow: "hidden", marginBottom: 12 } },
+        React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 } },
+            React.createElement("div", { style: { fontSize: 16, fontWeight: 800 } }, "Portfolio"),
+            React.createElement("div", { style: { display: "flex", gap: 8 } },
+                React.createElement("button", { onClick: openPricesModal, disabled: !stocks.length, style: { padding: "7px 11px", borderRadius: 9, background: "rgba(255,213,0,.1)", border: "1px solid rgba(255,213,0,.22)", color: stocks.length ? "#ffd700" : "rgba(255,213,0,.3)", fontSize: 12, fontWeight: 700, display: "flex", alignItems: "center", gap: 5 } }, "\uD83D\uDCC8 Update Prices"),
+                React.createElement("button", { onClick: function () { setShowAdd(true); setAddMode("single"); }, style: { width: 36, height: 36, borderRadius: 10, background: "rgba(0,240,220,.1)", border: "1px solid rgba(0,240,220,.22)", color: "#00f0dc", fontSize: 20, fontWeight: 700 } }, "+"))),
+        React.createElement("div", { className: "glow-cyan", style: { background: "linear-gradient(135deg,#00f0dc,#00b8d9)", borderRadius: 20, padding: "16px 20px", position: "relative", overflow: "hidden", marginBottom: 10 } },
             React.createElement("div", { style: { position: "absolute", right: -18, top: -18, width: 85, height: 85, borderRadius: "50%", background: "rgba(255,255,255,.1)" } }),
-            React.createElement("div", { style: { fontSize: 11, color: "rgba(0,0,0,.5)", fontWeight: 700, letterSpacing: ".1em" } }, "PORTFOLIO VALUE"),
-            React.createElement("div", { className: "mono", style: { fontSize: 24, fontWeight: 700, color: "#000d0c", margin: "3px 0" } }, fmtK(totalCurrent)),
+            React.createElement("div", { style: { fontSize: 11, color: "rgba(0,0,0,.5)", fontWeight: 700, letterSpacing: ".1em" } }, "STOCKS VALUE"),
+            React.createElement("div", { className: "mono", style: { fontSize: 26, fontWeight: 700, color: "#000d0c", margin: "3px 0" } }, fmtK(totalCurrent)),
             React.createElement("div", { style: { display: "inline-flex", background: "rgba(0,0,0,.12)", borderRadius: 20, padding: "3px 10px" } },
-                React.createElement("span", { style: { fontSize: 12, color: totalGain >= 0 ? "rgba(0,0,0,.6)" : "#5c0000" } }, (totalGain >= 0 ? "\u2197 +" : "\u2198 ") + fmtK(Math.abs(totalGain)) + " \u00B7 Invested " + fmtK(totalInvested)))),
-        React.createElement("div", { style: { display: "flex", gap: 8, marginBottom: 8 } },
-            React.createElement("button", { onClick: function () { refreshCMP(null); }, disabled: refreshing || !stocks.length, style: { flex: 1, padding: "10px", borderRadius: 11, background: refreshing ? "rgba(255,255,255,.08)" : "rgba(0,240,220,.12)", border: "1px solid rgba(0,240,220,.3)", color: refreshing ? "rgba(255,255,255,.4)" : "#00f0dc", fontSize: 12, fontWeight: 700 } }, refreshing ? "Fetching\u2026" : "\u21BB Refresh CMP"),
-            React.createElement("button", { onClick: function () { setShowBulk(true); }, style: { flex: 1, padding: "10px", borderRadius: 11, background: "rgba(124,58,237,.15)", border: "1px solid rgba(124,58,237,.35)", color: "#c084fc", fontSize: 12, fontWeight: 700 } }, "\u2B06 Bulk Add")),
-        React.createElement("div", { style: { marginBottom: 12 } },
-            React.createElement("button", { onClick: function () { setConfirmClearAll(true); }, disabled: !stocks.length, style: { width: "100%", padding: "9px", borderRadius: 11, background: "rgba(255,83,112,.08)", border: "1px solid rgba(255,83,112,.22)", color: stocks.length ? "#ff5370" : "rgba(255,83,112,.3)", fontSize: 11, fontWeight: 700 } }, "\uD83D\uDDD1 Clear Portfolio (remove all " + stocks.length + " stocks)")),
-        failedSymbols.length > 0 && !refreshing && React.createElement("div", { style: { background: "rgba(255,213,0,.06)", border: "1px solid rgba(255,213,0,.2)", borderRadius: 11, padding: "10px 12px", marginBottom: 12 } },
-            React.createElement("div", { style: { fontSize: 11, color: "rgba(255,213,0,.85)", marginBottom: 6 } }, failedSymbols.length + " stock" + (failedSymbols.length !== 1 ? "s" : "") + " CMP దొరకలేదు: " + failedSymbols.join(", ")),
-            React.createElement("button", { onClick: function () { refreshCMP(failedSymbols); }, style: { width: "100%", padding: "8px", borderRadius: 9, background: "rgba(255,213,0,.12)", border: "1px solid rgba(255,213,0,.3)", color: "#ffd700", fontSize: 11, fontWeight: 700 } }, "\u21BB Retry Failed (" + failedSymbols.length + ")")),
-        refreshing && progress && React.createElement("div", { style: { marginBottom: 10 } },
-            React.createElement("div", { style: { width: "100%", height: 5, background: "rgba(255,255,255,.08)", borderRadius: 4, overflow: "hidden" } },
-                React.createElement("div", { style: { width: Math.round((progress.done / progress.total) * 100) + "%", height: "100%", background: "#00f0dc", transition: "width .2s" } })),
-            React.createElement("div", { style: { fontSize: 11, color: "rgba(255,255,255,.4)", marginTop: 4 } }, progress.done + "/" + progress.total + " \u00B7 fetching " + progress.symbol + "\u2026")),
+                React.createElement("span", { style: { fontSize: 12, color: totalGain >= 0 ? "rgba(0,0,0,.6)" : "#5c0000" } }, (totalGain >= 0 ? "\u2197 +" : "\u2198 ") + fmtK(Math.abs(totalGain)) + " All Time"))),
+        React.createElement("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 12 } },
+            React.createElement(Card, { style: { padding: "12px 14px" } },
+                React.createElement("div", { style: { fontSize: 10, color: "rgba(255,255,255,.35)" } }, "Total Profit"),
+                React.createElement("div", { className: "mono", style: { fontSize: 18, fontWeight: 700, color: totalGain >= 0 ? "#00f0dc" : "#ff5370" } }, (totalGain >= 0 ? "+" : "") + fmtK(Math.abs(totalGain)))),
+            React.createElement(Card, { style: { padding: "12px 14px", background: "rgba(79,195,247,.05)", border: "1px solid rgba(79,195,247,.14)" } },
+                React.createElement("div", { style: { fontSize: 10, color: "#4fc3f7", opacity: .7 } }, "Invested"),
+                React.createElement("div", { className: "mono", style: { fontSize: 18, fontWeight: 700, color: "#4fc3f7" } }, fmtK(totalInvested)))),
         msg && React.createElement("div", { style: { fontSize: 12, color: msg.indexOf("\u26A0") === 0 ? "#ff5370" : "#00c878", marginBottom: 10, textAlign: "center" } }, msg),
-        React.createElement(Card, { style: { marginBottom: 14 } },
-            React.createElement("div", { style: { fontSize: 13, fontWeight: 700, marginBottom: 10 } }, "Add Stock"),
-            React.createElement("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 } },
-                React.createElement(FI, { label: "Symbol", value: form.symbol, onChange: function (e) { setForm(Object.assign({}, form, { symbol: e.target.value.toUpperCase() })); }, placeholder: "TCS" }),
-                React.createElement(FI, { label: "Qty", type: "number", value: form.qty, onChange: function (e) { setForm(Object.assign({}, form, { qty: e.target.value })); } })),
-            React.createElement("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 } },
-                React.createElement(FI, { label: "Avg Price \u20B9", type: "number", value: form.avgPrice, onChange: function (e) { setForm(Object.assign({}, form, { avgPrice: e.target.value })); } }),
-                React.createElement(FI, { label: "Sector", value: form.sector, onChange: function (e) { setForm(Object.assign({}, form, { sector: e.target.value })); }, placeholder: "Finance/NBFC" })),
-            React.createElement(Btn, { onClick: addStock }, "+ Add Stock")),
-        stocks.length === 0 ? React.createElement("div", { style: { fontSize: 12, color: "rgba(255,255,255,.3)", textAlign: "center", padding: "20px 0" } }, "Inka stocks add cheyaledu.") :
-            stocks.map(function (s) {
+        stocks.length > 0 && React.createElement("div", { style: { display: "flex", gap: 8, marginBottom: 12 } },
+            React.createElement("input", { value: query, onChange: function (e) { setQuery(e.target.value); }, placeholder: "\uD83D\uDD0D Search stock\u2026", style: { flex: 1, background: "rgba(255,255,255,.05)", border: "1px solid rgba(255,255,255,.1)", borderRadius: 10, padding: "9px 12px", color: "#fff", fontSize: 13, fontFamily: "Outfit" } }),
+            React.createElement("select", { value: sortBy, onChange: function (e) { setSortBy(e.target.value); }, style: { background: "rgba(255,255,255,.05)", border: "1px solid rgba(255,255,255,.1)", borderRadius: 10, padding: "9px 8px", color: "#fff", fontSize: 12, fontFamily: "Outfit" } },
+                React.createElement("option", { value: "value", style: { background: "#0e1525" } }, "Value \u2193"),
+                React.createElement("option", { value: "name", style: { background: "#0e1525" } }, "Name A\u2013Z"),
+                React.createElement("option", { value: "gain", style: { background: "#0e1525" } }, "Gain % \u2193"))),
+        query && view.length === 0 && React.createElement("div", { style: { fontSize: 12, color: "rgba(255,255,255,.3)", padding: "8px 4px" } }, "No stocks match \u201C" + query + "\u201D."),
+        stocks.length === 0 ? React.createElement("div", { style: { fontSize: 12, color: "rgba(255,255,255,.3)", textAlign: "center", padding: "20px 0" } }, "Inka stocks add cheyaledu. \u201C+\u201D nokku.") :
+            view.map(function (s) {
                 var val = s.qty * (s.currentPrice || s.avgPrice);
                 var gain = val - s.qty * s.avgPrice;
                 var gPct = s.avgPrice ? (((s.currentPrice || s.avgPrice) - s.avgPrice) / s.avgPrice * 100).toFixed(1) : "0.0";
                 var pos = gain >= 0;
-                var isEditing = editId === s.id;
-                if (isEditing) {
-                    return React.createElement("div", { key: s.id, className: "fade-up", style: { background: "rgba(0,240,220,.05)", border: "1px solid rgba(0,240,220,.3)", borderRadius: 15, padding: "13px", marginBottom: 9 } },
-                        React.createElement("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 } },
-                            React.createElement(FI, { label: "Symbol", value: editForm.symbol, onChange: function (e) { setEditForm(Object.assign({}, editForm, { symbol: e.target.value.toUpperCase() })); } }),
-                            React.createElement(FI, { label: "Qty", type: "number", value: editForm.qty, onChange: function (e) { setEditForm(Object.assign({}, editForm, { qty: e.target.value })); } })),
-                        React.createElement(FI, { label: "Avg Price \u20B9", type: "number", value: editForm.avgPrice, onChange: function (e) { setEditForm(Object.assign({}, editForm, { avgPrice: e.target.value })); } }),
-                        React.createElement("div", { style: { display: "flex", gap: 8, marginTop: 8 } },
-                            React.createElement("button", { onClick: saveEdit, style: { flex: 1, padding: "9px", borderRadius: 9, background: "rgba(0,240,220,.15)", border: "1px solid rgba(0,240,220,.3)", color: "#00f0dc", fontWeight: 700 } }, "\u2713 Save"),
-                            React.createElement("button", { onClick: function () { setEditId(null); }, style: { flex: 1, padding: "9px", borderRadius: 9, background: "rgba(255,255,255,.06)", border: "none", color: "rgba(255,255,255,.5)", fontWeight: 700 } }, "Cancel")));
-                }
-                return React.createElement("div", { key: s.id, className: "fade-up", style: { background: "rgba(255,255,255,.03)", border: "1px solid rgba(255,255,255,.07)", borderRadius: 15, padding: "13px 15px", marginBottom: 9 } },
+                var open = openRow === s.id;
+                return React.createElement("div", { key: s.id, className: "fade-up", onClick: function () { tapToggle(s.id); }, style: { background: "rgba(255,255,255,.03)", border: "1px solid " + (open ? "rgba(0,240,220,.25)" : "rgba(255,255,255,.07)"), borderRadius: 15, padding: "13px 15px", marginBottom: 9, cursor: "pointer" } },
                     React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center" } },
                         React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 9 } },
                             React.createElement("div", { style: { width: 36, height: 36, borderRadius: 10, background: "rgba(255,255,255,.07)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 14 } }, "\uD83D\uDCC8"),
@@ -424,22 +453,73 @@ function PortfolioTab() {
                         React.createElement("div", { style: { textAlign: "right" } },
                             React.createElement("div", { className: "mono", style: { fontSize: 14, fontWeight: 700 } }, fmtK(val)),
                             React.createElement("div", { style: { fontSize: 11, color: pos ? "#00f0dc" : "#ff5370" } }, "\u2197 " + (pos ? "+" : "") + gPct + "%"))),
-                    React.createElement("div", { style: { display: "flex", gap: 8, marginTop: 9, paddingTop: 9, borderTop: "1px solid rgba(255,255,255,.06)" } },
-                        React.createElement("button", { onClick: function () { startEdit(s); }, style: { flex: 1, padding: "7px", borderRadius: 9, background: "rgba(0,240,220,.1)", border: "1px solid rgba(0,240,220,.2)", color: "#00f0dc", fontSize: 11, fontWeight: 700 } }, "\u270F Edit"),
-                        React.createElement("button", { onClick: function () { setConfirmDel(s); }, style: { flex: 1, padding: "7px", borderRadius: 9, background: "rgba(255,83,112,.1)", border: "1px solid rgba(255,83,112,.2)", color: "#ff5370", fontSize: 11, fontWeight: 700 } }, "\uD83D\uDDD1 Delete")));
+                    open && React.createElement(React.Fragment, null,
+                        React.createElement("div", { style: { display: "flex", justifyContent: "space-between", borderTop: "1px solid rgba(255,255,255,.05)", paddingTop: 7, marginTop: 8 } },
+                            React.createElement("div", null,
+                                React.createElement("div", { style: { fontSize: 9, color: "rgba(255,255,255,.28)" } }, "Avg Price"),
+                                React.createElement("div", { className: "mono", style: { fontSize: 11 } }, fmtK(s.avgPrice))),
+                            React.createElement("div", null,
+                                React.createElement("div", { style: { fontSize: 9, color: "rgba(255,255,255,.28)" } }, "Sector"),
+                                React.createElement("div", { style: { fontSize: 11 } }, s.sector || "Other")),
+                            React.createElement("div", { style: { textAlign: "right" } },
+                                React.createElement("div", { style: { fontSize: 9, color: "rgba(255,255,255,.28)" } }, "Gain"),
+                                React.createElement("div", { className: "mono", style: { fontSize: 11, color: pos ? "#00f0dc" : "#ff5370" } }, (pos ? "+" : "") + fmtK(Math.abs(gain))))),
+                        React.createElement("div", { onClick: function (e) { e.stopPropagation(); } },
+                            React.createElement(ActionBar, { onEdit: function () { setEditStock({ id: s.id, symbol: s.symbol, qty: String(s.qty), avgPrice: String(s.avgPrice), currentPrice: String(s.currentPrice || s.avgPrice), sector: s.sector || "Other" }); }, onDelete: function () { setConfirmDel(s); } }))));
             }),
-        showBulk && React.createElement(Modal, { title: "\u2B06 Bulk Add Stocks", onClose: function () { setShowBulk(false); } },
-            React.createElement("div", { style: { background: "rgba(124,58,237,.07)", border: "1px solid rgba(124,58,237,.2)", borderRadius: 10, padding: "10px 12px", marginBottom: 12, fontSize: 11, color: "rgba(192,132,252,.8)", lineHeight: 1.7 } },
-                "Paste one stock per line. Format:", React.createElement("br", null),
-                React.createElement("span", { style: { fontFamily: "JetBrains Mono", color: "#c084fc" } }, "Symbol, Qty, AvgPrice, Sector"), React.createElement("br", null),
-                "Sector optional."),
-            React.createElement("div", { onClick: function () { setReplaceAll(!replaceAll); }, style: { display: "flex", alignItems: "flex-start", gap: 10, background: replaceAll ? "rgba(255,83,112,.08)" : "rgba(255,255,255,.03)", border: "1px solid " + (replaceAll ? "rgba(255,83,112,.3)" : "rgba(255,255,255,.08)"), borderRadius: 11, padding: "11px 13px", marginBottom: 12, cursor: "pointer" } },
-                React.createElement("div", { style: { width: 20, height: 20, borderRadius: 6, border: "2px solid " + (replaceAll ? "#ff5370" : "rgba(255,255,255,.25)"), background: replaceAll ? "#ff5370" : "transparent", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, marginTop: 1 } }, replaceAll && React.createElement("span", { style: { color: "#fff", fontSize: 13, fontWeight: 900 } }, "\u2713")),
-                React.createElement("div", null,
-                    React.createElement("div", { style: { fontSize: 12, fontWeight: 700, color: replaceAll ? "#ff5370" : "rgba(255,255,255,.7)" } }, "Replace entire portfolio (Trade Journal = base)"),
-                    React.createElement("div", { style: { fontSize: 10, color: "rgba(255,255,255,.35)", marginTop: 2 } }, replaceAll ? "AS Tracker's stocks will be wiped and set to EXACTLY this list." : "Unchecked = merge \u2014 new symbols added, existing ones updated, nothing removed."))),
-            React.createElement("textarea", { value: bulkText, onChange: function (e) { setBulkText(e.target.value); }, placeholder: "BAJFINANCE,40,817.34,Finance/NBFC\nTCS,10,3500\nITC,422,595.29,FMCG", rows: 8, style: { width: "100%", background: "rgba(255,255,255,.06)", border: "1px solid rgba(255,255,255,.1)", borderRadius: 12, padding: "11px 13px", color: "#e8edf5", fontSize: 12, fontFamily: "JetBrains Mono", resize: "vertical", marginBottom: 10 } }),
-            React.createElement(Btn, { onClick: commitBulk, col: replaceAll ? "#ff5370" : "#7c3aed", tc: "#fff" }, replaceAll ? "\u26A0 Replace Portfolio" : "\u2B06 Import Stocks")),
+
+        showAdd && React.createElement(Modal, { title: "Add Stock", onClose: function () { setShowAdd(false); } },
+            React.createElement("div", { style: { display: "flex", gap: 6, marginBottom: 14 } }, [["single", "\uD83D\uDCC8 Single"], ["bulk", "\u2B06 Bulk Paste"]].map(function (pr) {
+                var id = pr[0], lbl = pr[1];
+                return React.createElement("button", { key: id, onClick: function () { setAddMode(id); }, style: { flex: 1, padding: "8px 4px", borderRadius: 10, border: "none", background: addMode === id ? "rgba(0,240,220,.15)" : "rgba(255,255,255,.05)", color: addMode === id ? "#00f0dc" : "rgba(255,255,255,.35)", fontWeight: 700, fontSize: 12 } }, lbl);
+            })),
+            addMode === "single" && React.createElement(React.Fragment, null,
+                React.createElement("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 } },
+                    React.createElement(FI, { label: "Symbol", value: form.symbol, onChange: function (e) { setForm(Object.assign({}, form, { symbol: e.target.value.toUpperCase() })); }, placeholder: "TCS" }),
+                    React.createElement(FI, { label: "Qty", type: "number", value: form.qty, onChange: function (e) { setForm(Object.assign({}, form, { qty: e.target.value })); } })),
+                React.createElement("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 } },
+                    React.createElement(FI, { label: "Avg Price \u20B9", type: "number", value: form.avgPrice, onChange: function (e) { setForm(Object.assign({}, form, { avgPrice: e.target.value })); } }),
+                    React.createElement(FI, { label: "Sector", value: form.sector, onChange: function (e) { setForm(Object.assign({}, form, { sector: e.target.value })); }, placeholder: "Finance/NBFC" })),
+                React.createElement(Btn, { onClick: addStock }, "+ Add Stock")),
+            addMode === "bulk" && React.createElement(React.Fragment, null,
+                React.createElement("div", { style: { background: "rgba(124,58,237,.07)", border: "1px solid rgba(124,58,237,.2)", borderRadius: 10, padding: "10px 12px", marginBottom: 12, fontSize: 11, color: "rgba(192,132,252,.8)", lineHeight: 1.7 } },
+                    "Paste one stock per line. Format:", React.createElement("br", null),
+                    React.createElement("span", { style: { fontFamily: "JetBrains Mono", color: "#c084fc" } }, "Symbol, Qty, AvgPrice, Sector"), React.createElement("br", null),
+                    "Sector optional."),
+                React.createElement("div", { onClick: function () { setReplaceAll(!replaceAll); }, style: { display: "flex", alignItems: "flex-start", gap: 10, background: replaceAll ? "rgba(255,83,112,.08)" : "rgba(255,255,255,.03)", border: "1px solid " + (replaceAll ? "rgba(255,83,112,.3)" : "rgba(255,255,255,.08)"), borderRadius: 11, padding: "11px 13px", marginBottom: 12, cursor: "pointer" } },
+                    React.createElement("div", { style: { width: 20, height: 20, borderRadius: 6, border: "2px solid " + (replaceAll ? "#ff5370" : "rgba(255,255,255,.25)"), background: replaceAll ? "#ff5370" : "transparent", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, marginTop: 1 } }, replaceAll && React.createElement("span", { style: { color: "#fff", fontSize: 13, fontWeight: 900 } }, "\u2713")),
+                    React.createElement("div", null,
+                        React.createElement("div", { style: { fontSize: 12, fontWeight: 700, color: replaceAll ? "#ff5370" : "rgba(255,255,255,.7)" } }, "Replace entire portfolio"),
+                        React.createElement("div", { style: { fontSize: 10, color: "rgba(255,255,255,.35)", marginTop: 2 } }, replaceAll ? "Wipes existing stocks, sets EXACTLY this list." : "Merge \u2014 new symbols added, existing updated."))),
+                React.createElement("textarea", { value: bulkText, onChange: function (e) { setBulkText(e.target.value); }, placeholder: "BAJFINANCE,40,817.34,Finance/NBFC\nTCS,10,3500\nITC,422,595.29,FMCG", rows: 7, style: { width: "100%", background: "rgba(255,255,255,.06)", border: "1px solid rgba(255,255,255,.1)", borderRadius: 12, padding: "11px 13px", color: "#e8edf5", fontSize: 12, fontFamily: "JetBrains Mono", resize: "vertical", marginBottom: 10 } }),
+                React.createElement(Btn, { onClick: commitBulk, col: replaceAll ? "#ff5370" : "#7c3aed", tc: "#fff" }, replaceAll ? "\u26A0 Replace Portfolio" : "\u2B06 Import Stocks"),
+                stocks.length > 0 && React.createElement("button", { onClick: function () { setConfirmClearAll(true); }, style: { width: "100%", marginTop: 10, padding: "8px", borderRadius: 9, background: "none", border: "1px solid rgba(255,83,112,.22)", color: "#ff5370", fontSize: 11, fontWeight: 700 } }, "\uD83D\uDDD1 Clear Portfolio (remove all " + stocks.length + ")"))),
+
+        editStock && React.createElement(Modal, { title: "\u270F Edit Stock", onClose: function () { setEditStock(null); } },
+            React.createElement(FI, { label: "Symbol", value: editStock.symbol, onChange: function (e) { setEditStock(Object.assign({}, editStock, { symbol: e.target.value.toUpperCase() })); } }),
+            React.createElement("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 } },
+                React.createElement(FI, { label: "Qty", type: "number", value: editStock.qty, onChange: function (e) { setEditStock(Object.assign({}, editStock, { qty: e.target.value })); } }),
+                React.createElement(FI, { label: "Avg Price \u20B9", type: "number", value: editStock.avgPrice, onChange: function (e) { setEditStock(Object.assign({}, editStock, { avgPrice: e.target.value })); } })),
+            React.createElement(FI, { label: "Current Price (CMP) \u20B9", type: "number", value: editStock.currentPrice, onChange: function (e) { setEditStock(Object.assign({}, editStock, { currentPrice: e.target.value })); } }),
+            React.createElement(FI, { label: "Sector", value: editStock.sector, onChange: function (e) { setEditStock(Object.assign({}, editStock, { sector: e.target.value })); } }),
+            React.createElement(Btn, { onClick: saveEditStock }, "Save Changes")),
+
+        showPrices && React.createElement(Modal, { title: "\uD83D\uDCC8 Update Prices", onClose: function () { setShowPrices(false); } },
+            React.createElement("div", { style: { background: "rgba(0,240,220,.05)", border: "1px solid rgba(0,240,220,.2)", borderRadius: 12, padding: "12px 14px", marginBottom: 16 } },
+                React.createElement("div", { style: { fontSize: 12, fontWeight: 700, marginBottom: 3 } }, "\u26A1 Auto-fetch equity prices"),
+                React.createElement("div", { style: { fontSize: 10, color: "rgba(255,255,255,.4)", marginBottom: 10 } }, "Free & best-effort. After fetching, you can still edit any price below before saving."),
+                React.createElement("button", { onClick: autoFetchPrices, disabled: pFetching, style: { width: "100%", padding: "12px", borderRadius: 11, background: pFetching ? "rgba(255,255,255,.08)" : "linear-gradient(135deg,#00f0dc,#00b8d9)", border: "none", color: pFetching ? "#888" : "#000", fontSize: 13, fontWeight: 700 } }, pFetching ? "Fetching\u2026" : "\u21BB Auto-fetch all"),
+                pFetching && pProgress && React.createElement("div", { style: { fontSize: 11, color: "rgba(255,255,255,.5)", marginTop: 8, textAlign: "center" } }, pProgress.done + "/" + pProgress.total + " \u00B7 " + pProgress.symbol),
+                pMsg && React.createElement("div", { style: { fontSize: 11, color: "rgba(255,255,255,.62)", marginTop: 9, textAlign: "center" } }, pMsg)),
+            stocks.map(function (s) {
+                return React.createElement("div", { key: s.id, style: { marginBottom: 10, background: "rgba(255,255,255,.03)", border: "1px solid rgba(255,255,255,.07)", borderRadius: 12, padding: "10px 12px" } },
+                    React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 } },
+                        React.createElement("span", { style: { fontSize: 13, fontWeight: 700, color: "#e8edf5" } }, s.symbol),
+                        React.createElement("span", { style: { fontSize: 10, color: "rgba(255,255,255,.35)" } }, "Prev: \u20B9" + (s.currentPrice || s.avgPrice))),
+                    React.createElement("input", { type: "number", placeholder: "Enter / edit CMP", value: priceInputs[s.id] || "", onChange: function (e) { var v = e.target.value; setPriceInputs(function (p) { var n = Object.assign({}, p); n[s.id] = v; return n; }); }, style: { width: "100%", background: "rgba(255,255,255,.06)", border: "1px solid rgba(255,255,255,.1)", borderRadius: 9, padding: "8px 10px", color: "#fff", fontSize: 13, fontFamily: "JetBrains Mono" } }));
+            }),
+            React.createElement(Btn, { onClick: savePrices, style: { marginTop: 8 } }, "\u2705 Save Prices")),
+
         confirmDel && React.createElement(ConfirmDelete, { label: confirmDel.symbol, onConfirm: function () { removeStock(confirmDel.id); }, onCancel: function () { setConfirmDel(null); } }),
         confirmClearAll && React.createElement(ConfirmDelete, { label: "All " + stocks.length + " stocks will be removed from AS Tracker's Portfolio. Ee pani cancel cheyaledu.", onConfirm: clearPortfolio, onCancel: function () { setConfirmClearAll(false); } }));
 }
