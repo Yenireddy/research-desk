@@ -468,7 +468,7 @@ function PortfolioTab() {
                 return React.createElement("div", { key: s.id, className: "fade-up", onClick: function () { tapToggle(s.id); }, style: { background: "rgba(255,255,255,.03)", border: "1px solid " + (open ? "rgba(0,240,220,.25)" : "rgba(255,255,255,.07)"), borderRadius: 15, padding: "13px 15px", marginBottom: 9, cursor: "pointer" } },
                     React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center" } },
                         React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 9 } },
-                            React.createElement("div", { style: { width: 36, height: 36, borderRadius: 10, background: "rgba(255,255,255,.07)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 14 } }, "\uD83D\uDCC8"),
+                            React.createElement("div", { style: { width: 38, height: 38, borderRadius: 12, background: "linear-gradient(135deg, rgba(0,240,220,.14), rgba(124,58,237,.10))", border: "1px solid rgba(255,255,255,.14)", backdropFilter: "blur(8px)", WebkitBackdropFilter: "blur(8px)", boxShadow: "inset 0 1px 0 rgba(255,255,255,.10), 0 2px 10px rgba(0,0,0,.35)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 12, fontWeight: 800, letterSpacing: "-.02em", color: "#00f0dc", flexShrink: 0 } }, String(s.symbol || "").slice(0, 2)),
                             React.createElement("div", null,
                                 React.createElement("div", { style: { fontSize: 14, fontWeight: 700 } }, s.symbol),
                                 React.createElement("div", { style: { fontSize: 10, color: "rgba(255,255,255,.3)" } }, s.qty + " qty \u00B7 CMP \u20B9" + (s.currentPrice || s.avgPrice)))),
@@ -559,9 +559,11 @@ function JournalScreen(props) {
     var setTF = tFS[1]; var tF = tFS[0];
     var mistakeS = useState(""); var setMistakeText = mistakeS[1]; var mistakeText = mistakeS[0];
     var planFormS = useState({ symbol: "", whatToCheck: "", whatToDo: "", notes: "" }); var setPlanForm = planFormS[1]; var planForm = planFormS[0];
+    var showAddPlanS = useState(false); var setShowAddPlan = showAddPlanS[1]; var showAddPlan = showAddPlanS[0];
     var editPlanS = useState(null); var setEditPlan = editPlanS[1]; var editPlan = editPlanS[0];
     var confirmDelS = useState(null); var setConfirmDel = confirmDelS[1]; var confirmDel = confirmDelS[0];
     var stockMsgS = useState(""); var setStockMsg = stockMsgS[1]; var stockMsg = stockMsgS[0];
+    var editTradeS = useState(null); var setEditTrade = editTradeS[1]; var editTrade = editTradeS[0];
     var confirmClearS = useState(false); var setConfirmClear = confirmClearS[1]; var confirmClear = confirmClearS[0];
     var showAddTradeS = useState(false); var setShowAddTrade = showAddTradeS[1]; var showAddTrade = showAddTradeS[0];
 
@@ -624,6 +626,17 @@ function JournalScreen(props) {
     }
 
     function removeTrade(id) { updateDay({ trades: day.trades.filter(function (t) { return t.id !== id; }) }); }
+    function saveEditTrade() {
+        var qty = Number(editTrade.qty), price = Number(editTrade.price);
+        var pnl = "";
+        if (editTrade.segment === "Intraday" && editTrade.exitPrice) {
+            var exit = Number(editTrade.exitPrice);
+            pnl = Math.round((editTrade.side === "BUY" ? (exit - price) * qty : (price - exit) * qty) * 100) / 100;
+        }
+        var updated = { id: editTrade.id, symbol: editTrade.symbol.toUpperCase(), side: editTrade.side, qty: qty, price: price, exitPrice: editTrade.exitPrice, segment: editTrade.segment, pnl: pnl, notes: editTrade.notes };
+        updateDay({ trades: day.trades.map(function (t) { return t.id === editTrade.id ? updated : t; }) });
+        setEditTrade(null);
+    }
     function addMistake() { if (!mistakeText.trim()) return; updateDay({ mistakes: day.mistakes.concat([mistakeText.trim()]) }); setMistakeText(""); }
     function removeMistake(i) { updateDay({ mistakes: day.mistakes.filter(function (_, idx) { return idx !== i; }) }); }
     function addPlan() {
@@ -707,7 +720,9 @@ function JournalScreen(props) {
                                 React.createElement("span", { style: { fontSize: 14, fontWeight: 700 } }, t.symbol),
                                 React.createElement("span", { style: { fontSize: 10, marginLeft: 8, padding: "2px 7px", borderRadius: 20, background: t.side === "BUY" ? "rgba(0,240,220,.15)" : "rgba(255,83,112,.15)", color: t.side === "BUY" ? "#00f0dc" : "#ff5370", fontWeight: 700 } }, t.side),
                                 React.createElement("span", { style: { fontSize: 10, marginLeft: 6, color: "rgba(255,255,255,.35)" } }, t.segment)),
-                            React.createElement("button", { onClick: function () { removeTrade(t.id); }, style: { background: "none", border: "none", color: "rgba(255,83,112,.6)", fontSize: 14 } }, "\u2715")),
+                            React.createElement("div", { style: { display: "flex", gap: 14, alignItems: "center" } },
+                                React.createElement("button", { onClick: function () { setEditTrade({ id: t.id, symbol: t.symbol, side: t.side, qty: String(t.qty), price: String(t.price), exitPrice: t.exitPrice || "", segment: t.segment, notes: t.notes || "" }); }, style: { background: "none", border: "none", color: "rgba(0,240,220,.75)", fontSize: 14 } }, "\u270F"),
+                                React.createElement("button", { onClick: function () { removeTrade(t.id); }, style: { background: "none", border: "none", color: "rgba(255,83,112,.6)", fontSize: 14 } }, "\u2715"))),
                         React.createElement("div", { style: { fontSize: 11, color: "rgba(255,255,255,.4)", marginTop: 4 } },
                             t.qty + " qty @ \u20B9" + t.price + (t.exitPrice ? " \u2192 \u20B9" + t.exitPrice : (isOpen ? " (OPEN)" : ""))),
                         t.pnl !== "" && React.createElement("div", { className: "mono", style: { fontSize: 13, fontWeight: 700, color: Number(t.pnl) >= 0 ? "#00f0dc" : "#ff5370", marginTop: 4 } }, (Number(t.pnl) >= 0 ? "+" : "") + fmtK(Number(t.pnl))),
@@ -738,17 +753,20 @@ function JournalScreen(props) {
         tab === "portfolio" && React.createElement(PortfolioTab, null),
         tab === "plan" && React.createElement("div", { style: { padding: "14px 16px 0" } },
             React.createElement(Card, { style: { marginBottom: 14 } },
-                React.createElement("div", { style: { fontSize: 14, fontWeight: 700, marginBottom: 3, color: "#00f0dc" } }, "\uD83D\uDCD3 Add Plan Entry"),
-                React.createElement("div", { style: { fontSize: 10, color: "rgba(255,255,255,.35)", marginBottom: 10 } }, "Prathi stock ki separate ga \u2014 ye stock, em chudali, em cheyali."),
-                React.createElement(FI, { label: "Stock Symbol", value: planForm.symbol, onChange: function (e) { setPlanForm(Object.assign({}, planForm, { symbol: e.target.value.toUpperCase() })); }, placeholder: "JAINREC" }),
-                React.createElement("div", null,
-                    React.createElement("div", { style: { fontSize: 10, color: "rgba(255,255,255,.35)", marginBottom: 3, fontWeight: 600, letterSpacing: ".07em", textTransform: "uppercase" } }, "Em chudali (what to check)"),
-                    React.createElement("textarea", { value: planForm.whatToCheck, onChange: function (e) { setPlanForm(Object.assign({}, planForm, { whatToCheck: e.target.value })); }, placeholder: "e.g. support level \u20B9310 daggara hold avutunda ledha chudali, volume ela vundo chudali", rows: 2, style: { width: "100%", background: "rgba(255,255,255,.06)", border: "1px solid rgba(255,255,255,.1)", borderRadius: 12, padding: "11px 13px", color: "#e8edf5", fontSize: 13, fontFamily: "Outfit", resize: "vertical", marginBottom: 10 } })),
-                React.createElement("div", null,
-                    React.createElement("div", { style: { fontSize: 10, color: "rgba(255,255,255,.35)", marginBottom: 3, fontWeight: 600, letterSpacing: ".07em", textTransform: "uppercase" } }, "Em cheyali (what to do)"),
-                    React.createElement("textarea", { value: planForm.whatToDo, onChange: function (e) { setPlanForm(Object.assign({}, planForm, { whatToDo: e.target.value })); }, placeholder: "e.g. breakout above \u20B9320 aithe entry, stop-loss \u20B9305", rows: 2, style: { width: "100%", background: "rgba(255,255,255,.06)", border: "1px solid rgba(255,255,255,.1)", borderRadius: 12, padding: "11px 13px", color: "#e8edf5", fontSize: 13, fontFamily: "Outfit", resize: "vertical", marginBottom: 10 } })),
-                React.createElement(FI, { label: "Notes (optional)", value: planForm.notes, onChange: function (e) { setPlanForm(Object.assign({}, planForm, { notes: e.target.value })); } }),
-                React.createElement(Btn, { onClick: addPlan }, "+ Add to Plan")),
+                React.createElement("div", { onClick: function () { setShowAddPlan(!showAddPlan); }, style: { display: "flex", justifyContent: "space-between", alignItems: "center", cursor: "pointer" } },
+                    React.createElement("div", { style: { fontSize: 14, fontWeight: 700, color: "#00f0dc" } }, "\uD83D\uDCD3 Add Plan Entry"),
+                    React.createElement("span", { style: { color: "#00f0dc", fontSize: 16, transform: showAddPlan ? "rotate(180deg)" : "none", transition: "transform .2s" } }, "\u25BC")),
+                showAddPlan && React.createElement(React.Fragment, null,
+                    React.createElement("div", { style: { fontSize: 10, color: "rgba(255,255,255,.35)", margin: "3px 0 10px" } }, "Prathi stock ki separate ga \u2014 ye stock, em chudali, em cheyali."),
+                    React.createElement(FI, { label: "Stock Symbol", value: planForm.symbol, onChange: function (e) { setPlanForm(Object.assign({}, planForm, { symbol: e.target.value.toUpperCase() })); }, placeholder: "JAINREC" }),
+                    React.createElement("div", null,
+                        React.createElement("div", { style: { fontSize: 10, color: "rgba(255,255,255,.35)", marginBottom: 3, fontWeight: 600, letterSpacing: ".07em", textTransform: "uppercase" } }, "Em chudali (what to check)"),
+                        React.createElement("textarea", { value: planForm.whatToCheck, onChange: function (e) { setPlanForm(Object.assign({}, planForm, { whatToCheck: e.target.value })); }, placeholder: "e.g. support level \u20B9310 daggara hold avutunda ledha chudali, volume ela vundo chudali", rows: 2, style: { width: "100%", background: "rgba(255,255,255,.06)", border: "1px solid rgba(255,255,255,.1)", borderRadius: 12, padding: "11px 13px", color: "#e8edf5", fontSize: 13, fontFamily: "Outfit", resize: "vertical", marginBottom: 10 } })),
+                    React.createElement("div", null,
+                        React.createElement("div", { style: { fontSize: 10, color: "rgba(255,255,255,.35)", marginBottom: 3, fontWeight: 600, letterSpacing: ".07em", textTransform: "uppercase" } }, "Em cheyali (what to do)"),
+                        React.createElement("textarea", { value: planForm.whatToDo, onChange: function (e) { setPlanForm(Object.assign({}, planForm, { whatToDo: e.target.value })); }, placeholder: "e.g. breakout above \u20B9320 aithe entry, stop-loss \u20B9305", rows: 2, style: { width: "100%", background: "rgba(255,255,255,.06)", border: "1px solid rgba(255,255,255,.1)", borderRadius: 12, padding: "11px 13px", color: "#e8edf5", fontSize: 13, fontFamily: "Outfit", resize: "vertical", marginBottom: 10 } })),
+                    React.createElement(FI, { label: "Notes (optional)", value: planForm.notes, onChange: function (e) { setPlanForm(Object.assign({}, planForm, { notes: e.target.value })); } }),
+                    React.createElement(Btn, { onClick: function () { addPlan(); setShowAddPlan(false); } }, "+ Add to Plan"))),
             day.tomorrowPlan.length === 0 && React.createElement("div", { style: { fontSize: 12, color: "rgba(255,255,255,.3)", textAlign: "center", padding: "16px 0" } }, "Inka plan set cheyaledu."),
             day.tomorrowPlan.map(function (p, i) {
                 var isOld = typeof p === "string";
@@ -807,7 +825,19 @@ function JournalScreen(props) {
                     React.createElement("div", { style: { fontSize: 10, color: "rgba(255,255,255,.35)" } }, l),
                     React.createElement("div", { className: "mono", style: { fontSize: 18, fontWeight: 700, color: c } }, v));
             })),
-        confirmClear && React.createElement(ConfirmDelete, { label: "Anni rojula trades, mistakes, plans, notes DELETE avutayi. Ivi malli tirigi raavu.", onConfirm: clearAllJournalData, onCancel: function () { setConfirmClear(false); } }));
+        confirmClear && React.createElement(ConfirmDelete, { label: "Anni rojula trades, mistakes, plans, notes DELETE avutayi. Ivi malli tirigi raavu.", onConfirm: clearAllJournalData, onCancel: function () { setConfirmClear(false); } }),
+        editTrade && React.createElement(Modal, { title: "\u270F Edit Trade", onClose: function () { setEditTrade(null); } },
+            React.createElement("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 } },
+                React.createElement(FI, { label: "Symbol", value: editTrade.symbol, onChange: function (e) { setEditTrade(Object.assign({}, editTrade, { symbol: e.target.value.toUpperCase() })); } }),
+                React.createElement(FS, { label: editTrade.segment === "Intraday" ? "Side (first leg)" : "Side", value: editTrade.side, onChange: function (e) { setEditTrade(Object.assign({}, editTrade, { side: e.target.value })); }, options: ["BUY", "SELL"] })),
+            React.createElement("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 } },
+                React.createElement(FI, { label: "Qty", type: "number", value: editTrade.qty, onChange: function (e) { setEditTrade(Object.assign({}, editTrade, { qty: e.target.value })); } }),
+                React.createElement(FI, { label: editTrade.segment === "Intraday" ? "Entry Price \u20B9" : "Price \u20B9", type: "number", value: editTrade.price, onChange: function (e) { setEditTrade(Object.assign({}, editTrade, { price: e.target.value })); } })),
+            React.createElement(FS, { label: "Segment", value: editTrade.segment, onChange: function (e) { setEditTrade(Object.assign({}, editTrade, { segment: e.target.value })); }, options: ["Intraday", "Delivery"] }),
+            editTrade.segment === "Intraday" && React.createElement(FI, { label: "Exit Price \u20B9 (open aite khaali)", type: "number", value: editTrade.exitPrice, onChange: function (e) { setEditTrade(Object.assign({}, editTrade, { exitPrice: e.target.value })); } }),
+            React.createElement(FI, { label: "Notes", value: editTrade.notes, onChange: function (e) { setEditTrade(Object.assign({}, editTrade, { notes: e.target.value })); } }),
+            React.createElement("div", { style: { background: "rgba(255,213,0,.06)", border: "1px solid rgba(255,213,0,.18)", borderRadius: 9, padding: "8px 10px", marginBottom: 10, fontSize: 10, color: "rgba(255,213,0,.8)" } }, "\u2139 Edit chesthe Portfolio automatic ga adjust avvadu (Delivery aite) \u2014 avasaram aithe Portfolio tab lo manual ga sarichesuko."),
+            React.createElement(Btn, { onClick: saveEditTrade }, "\u2713 Save Changes")));
 }
 
 // ══════════════════════════════════════════════════════════════════════════
