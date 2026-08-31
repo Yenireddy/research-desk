@@ -227,6 +227,14 @@ function ConfirmDelete(p) {
                 React.createElement("button", { onClick: p.onConfirm, style: { flex: 1, padding: "12px", borderRadius: 12, background: "linear-gradient(135deg,#ff5370,#ff5370cc)", border: "none", color: "#fff", fontSize: 14, fontWeight: 700 } }, "Delete"))));
 }
 
+function SideToggle(p) {
+    return React.createElement("div", { style: { display: "flex", gap: 8 } }, ["BUY", "SELL"].map(function (v) {
+        var active = p.value === v;
+        var col = v === "BUY" ? "#00f0dc" : "#ff5370";
+        return React.createElement("button", { key: v, type: "button", onClick: function () { p.onChange(v); }, style: { flex: 1, padding: "11px", borderRadius: 10, fontWeight: 800, fontSize: 13, letterSpacing: ".03em", border: "1px solid " + (active ? col + "80" : "rgba(255,255,255,.1)"), background: active ? col + "26" : "rgba(255,255,255,.04)", color: active ? col : "rgba(255,255,255,.4)" } }, v);
+    }));
+}
+
 function ActionBar(p) {
     return React.createElement("div", { style: { display: "flex", gap: 8, marginTop: 9, paddingTop: 9, borderTop: "1px solid rgba(255,255,255,.06)" } },
         React.createElement("button", { onClick: p.onEdit, style: { flex: 1, padding: "7px", borderRadius: 9, background: "rgba(0,240,220,.1)", border: "1px solid rgba(0,240,220,.2)", color: "#00f0dc", fontSize: 11, fontWeight: 700 } }, "\u270F Edit"),
@@ -566,6 +574,23 @@ function JournalScreen(props) {
     var editTradeS = useState(null); var setEditTrade = editTradeS[1]; var editTrade = editTradeS[0];
     var confirmClearS = useState(false); var setConfirmClear = confirmClearS[1]; var confirmClear = confirmClearS[0];
     var showAddTradeS = useState(false); var setShowAddTrade = showAddTradeS[1]; var showAddTrade = showAddTradeS[0];
+    var portfolioSnapS = useState([]); var setPortfolioSnap = portfolioSnapS[1]; var portfolioSnap = portfolioSnapS[0];
+    var tradeErrorS = useState(""); var setTradeError = tradeErrorS[1]; var tradeError = tradeErrorS[0];
+    var openTradeS = useState(null); var setOpenTrade = openTradeS[1]; var openTrade = openTradeS[0];
+    function toggleTrade(id) { setOpenTrade(function (o) { return o === id ? null : id; }); }
+    var openSectionsS = useState({}); var setOpenSections = openSectionsS[1]; var openSections = openSectionsS[0];
+    function toggleSection(seg) { setOpenSections(function (o) { var n = Object.assign({}, o); n[seg] = !o[seg]; return n; }); }
+
+    useEffect(function () {
+        loadStocksFromASTracker().then(function (list) { setPortfolioSnap(list); });
+    }, []);
+
+    function getHeldQty(symbolUpper) {
+        for (var i = 0; i < portfolioSnap.length; i++) {
+            if (String(portfolioSnap[i].symbol || "").toUpperCase() === symbolUpper) return Number(portfolioSnap[i].qty) || 0;
+        }
+        return 0;
+    }
 
     function clearAllJournalData() {
         setData(function (d) { return Object.assign({}, d, { tradeJournal: {} }); });
@@ -609,6 +634,12 @@ function JournalScreen(props) {
         if (!tF.symbol || !tF.qty || !tF.price) return;
         var symbolUpper = tF.symbol.toUpperCase();
         var qty = Number(tF.qty), price = Number(tF.price);
+        setTradeError("");
+        if (tF.side === "SELL") {
+            var held = getHeldQty(symbolUpper);
+            if (held <= 0) { setTradeError("\u26A0 Nee daggara " + symbolUpper + " ledu \u2014 SELL cheyalenu. Modata BUY chesi hold cheyali."); return; }
+            if (qty > held) { setTradeError("\u26A0 Nee daggara " + symbolUpper + " " + held + " qty matrame undi \u2014 " + qty + " sell cheyalenu."); return; }
+        }
         var pnl = "";
         if (tF.segment === "Intraday" && tF.exitPrice) {
             var exit = Number(tF.exitPrice);
@@ -617,11 +648,13 @@ function JournalScreen(props) {
         var trade = { id: uid(), symbol: symbolUpper, side: tF.side, qty: qty, price: price, exitPrice: tF.exitPrice, segment: tF.segment, pnl: pnl, notes: tF.notes };
         updateDay({ trades: day.trades.concat([trade]) });
         setTF({ symbol: "", side: "BUY", qty: "", price: "", exitPrice: "", segment: tF.segment, notes: "" });
+        setShowAddTrade(false);
         if (tF.segment === "Delivery") {
             setStockMsg("Syncing to AS Tracker portfolio\u2026");
             var ok = await syncStocksToASTracker(function (stocks) { return mergeStocks(stocks, symbolUpper, tF.side, qty, price); });
             setStockMsg(ok ? ("\u2705 " + symbolUpper + " synced to AS Tracker Portfolio") : "\u26A0 Could not reach AS Tracker cloud \u2014 trade saved here, sync it manually later");
             setTimeout(function () { setStockMsg(""); }, 5000);
+            loadStocksFromASTracker().then(function (list) { setPortfolioSnap(list); });
         }
     }
 
@@ -694,39 +727,63 @@ function JournalScreen(props) {
             openIntraday.length > 0 && React.createElement("div", { style: { margin: "10px 16px 0", background: "rgba(255,83,112,.1)", border: "1px solid rgba(255,83,112,.3)", borderRadius: 12, padding: "10px 14px", fontSize: 12, color: "#ff5370", fontWeight: 600 } },
                 "\u26A0 " + openIntraday.length + " intraday position(s) still OPEN \u2014 exit before close: " + openIntraday.map(function (t) { return t.symbol; }).join(", ")),
             React.createElement("div", { style: { padding: "14px 16px 0" } },
-                React.createElement(Card, null,
-                    React.createElement("div", { onClick: function () { setShowAddTrade(!showAddTrade); }, style: { display: "flex", justifyContent: "space-between", alignItems: "center", cursor: "pointer", marginBottom: showAddTrade ? 10 : 0 } },
+                React.createElement(Card, { style: { background: !showAddTrade ? undefined : (tF.side === "SELL" ? "rgba(255,83,112,.05)" : "rgba(0,240,220,.05)"), border: !showAddTrade ? undefined : "1px solid " + (tF.side === "SELL" ? "rgba(255,83,112,.22)" : "rgba(0,240,220,.22)") } },
+                    React.createElement("div", { onClick: function () { setShowAddTrade(!showAddTrade); setTradeError(""); }, style: { display: "flex", justifyContent: "space-between", alignItems: "center", cursor: "pointer", marginBottom: showAddTrade ? 10 : 0 } },
                         React.createElement("div", { style: { fontSize: 14, fontWeight: 700 } }, "+ Add Trade"),
                         React.createElement("span", { style: { color: "#00f0dc", fontSize: 16, transform: showAddTrade ? "rotate(180deg)" : "none", transition: "transform .2s" } }, "\u25BC")),
                     showAddTrade && React.createElement(React.Fragment, null,
+                        React.createElement(FI, { label: "Symbol", value: tF.symbol, onChange: function (e) { setTF(Object.assign({}, tF, { symbol: e.target.value.toUpperCase() })); setTradeError(""); }, placeholder: "BAJFINANCE" }),
+                        React.createElement("div", { style: { marginBottom: 10 } },
+                            React.createElement("div", { style: { fontSize: 10, color: "rgba(255,255,255,.35)", marginBottom: 3, fontWeight: 600, letterSpacing: ".07em", textTransform: "uppercase" } }, tF.segment === "Intraday" ? "Side (first leg)" : "Side"),
+                            React.createElement(SideToggle, { value: tF.side, onChange: function (v) { setTF(Object.assign({}, tF, { side: v })); setTradeError(""); } })),
+                        tF.side === "SELL" && tF.symbol && React.createElement("div", { style: { fontSize: 11, color: getHeldQty(tF.symbol) > 0 ? "rgba(255,255,255,.5)" : "#ff5370", marginBottom: 10 } },
+                            "\uD83D\uDCE6 Nee daggara " + tF.symbol + " \u2014 " + getHeldQty(tF.symbol) + " qty holding"),
                         React.createElement("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 } },
-                            React.createElement(FI, { label: "Symbol", value: tF.symbol, onChange: function (e) { setTF(Object.assign({}, tF, { symbol: e.target.value.toUpperCase() })); }, placeholder: "BAJFINANCE" }),
-                            React.createElement(FS, { label: "Side", value: tF.side, onChange: function (e) { setTF(Object.assign({}, tF, { side: e.target.value })); }, options: ["BUY", "SELL"] })),
-                        React.createElement("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 } },
-                            React.createElement(FI, { label: "Qty", type: "number", value: tF.qty, onChange: function (e) { setTF(Object.assign({}, tF, { qty: e.target.value })); } }),
+                            React.createElement(FI, { label: "Qty", type: "number", value: tF.qty, onChange: function (e) { setTF(Object.assign({}, tF, { qty: e.target.value })); setTradeError(""); } }),
                             React.createElement(FI, { label: tF.segment === "Intraday" ? "Entry Price \u20B9" : "Price \u20B9", type: "number", value: tF.price, onChange: function (e) { setTF(Object.assign({}, tF, { price: e.target.value })); } })),
                         React.createElement(FS, { label: "Segment", value: tF.segment, onChange: function (e) { setTF(Object.assign({}, tF, { segment: e.target.value, exitPrice: "" })); }, options: ["Intraday", "Delivery"] }),
                         tF.segment === "Intraday" ? React.createElement(FI, { label: "Exit Price \u20B9 (open aite khaali)", type: "number", value: tF.exitPrice, onChange: function (e) { setTF(Object.assign({}, tF, { exitPrice: e.target.value })); } })
                             : React.createElement("div", { style: { background: "rgba(0,240,220,.06)", border: "1px solid rgba(0,240,220,.16)", borderRadius: 9, padding: "9px 11px", marginBottom: 10, fontSize: 11, color: "rgba(0,240,220,.8)" } }, "Delivery trades sync automatically into your AS Tracker \u2192 Portfolio \u2192 Stocks."),
                         React.createElement(FI, { label: "Notes (optional)", value: tF.notes, onChange: function (e) { setTF(Object.assign({}, tF, { notes: e.target.value })); } }),
-                        React.createElement(Btn, { onClick: function () { if (tF.symbol && tF.qty && tF.price) { addTrade(); setShowAddTrade(false); } else { addTrade(); } } }, "+ Add Trade"),
+                        tradeError && React.createElement("div", { style: { background: "rgba(255,83,112,.1)", border: "1px solid rgba(255,83,112,.3)", borderRadius: 9, padding: "9px 11px", marginBottom: 10, fontSize: 12, color: "#ff5370", fontWeight: 600 } }, tradeError),
+                        React.createElement(Btn, { onClick: addTrade, col: tF.side === "SELL" ? "#ff5370" : "#00f0dc" }, "+ Add Trade"),
                         stockMsg && React.createElement("div", { style: { fontSize: 11, color: stockMsg.indexOf("\u26A0") === 0 ? "#ff5370" : "#00c878", marginTop: 8, textAlign: "center" } }, stockMsg)))),
-            day.trades.length > 0 && React.createElement("div", { style: { padding: "12px 16px 0" } },
-                day.trades.map(function (t) {
-                    var isOpen = t.segment === "Intraday" && !t.exitPrice;
-                    return React.createElement("div", { key: t.id, className: "fade-up", style: { background: isOpen ? "rgba(255,83,112,.08)" : "rgba(255,255,255,.03)", border: "1px solid " + (isOpen ? "rgba(255,83,112,.3)" : "rgba(255,255,255,.07)"), borderRadius: 13, padding: "11px 13px", marginBottom: 8 } },
-                        React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center" } },
-                            React.createElement("div", null,
-                                React.createElement("span", { style: { fontSize: 14, fontWeight: 700 } }, t.symbol),
-                                React.createElement("span", { style: { fontSize: 10, marginLeft: 8, padding: "2px 7px", borderRadius: 20, background: t.side === "BUY" ? "rgba(0,240,220,.15)" : "rgba(255,83,112,.15)", color: t.side === "BUY" ? "#00f0dc" : "#ff5370", fontWeight: 700 } }, t.side),
-                                React.createElement("span", { style: { fontSize: 10, marginLeft: 6, color: "rgba(255,255,255,.35)" } }, t.segment)),
-                            React.createElement("div", { style: { display: "flex", gap: 14, alignItems: "center" } },
-                                React.createElement("button", { onClick: function () { setEditTrade({ id: t.id, symbol: t.symbol, side: t.side, qty: String(t.qty), price: String(t.price), exitPrice: t.exitPrice || "", segment: t.segment, notes: t.notes || "" }); }, style: { background: "none", border: "none", color: "rgba(0,240,220,.75)", fontSize: 14 } }, "\u270F"),
-                                React.createElement("button", { onClick: function () { removeTrade(t.id); }, style: { background: "none", border: "none", color: "rgba(255,83,112,.6)", fontSize: 14 } }, "\u2715"))),
-                        React.createElement("div", { style: { fontSize: 11, color: "rgba(255,255,255,.4)", marginTop: 4 } },
-                            t.qty + " qty @ \u20B9" + t.price + (t.exitPrice ? " \u2192 \u20B9" + t.exitPrice : (isOpen ? " (OPEN)" : ""))),
-                        t.pnl !== "" && React.createElement("div", { className: "mono", style: { fontSize: 13, fontWeight: 700, color: Number(t.pnl) >= 0 ? "#00f0dc" : "#ff5370", marginTop: 4 } }, (Number(t.pnl) >= 0 ? "+" : "") + fmtK(Number(t.pnl))),
-                        t.notes && React.createElement("div", { style: { fontSize: 11, color: "rgba(255,255,255,.3)", marginTop: 4 } }, t.notes));
+            day.trades.length > 0 && React.createElement(React.Fragment, null,
+                [["Intraday", "\u26A1 Intraday Trades"], ["Delivery", "\uD83D\uDCE6 Delivery Trades"]].map(function (grp) {
+                    var segKey = grp[0], segLabel = grp[1];
+                    var list = day.trades.filter(function (t) { return t.segment === segKey; });
+                    if (!list.length) return null;
+                    var segOpen = !!openSections[segKey];
+                    var segPnL = list.reduce(function (s, t) { return s + (Number(t.pnl) || 0); }, 0);
+                    var accent = segKey === "Intraday" ? "#c084fc" : "#4fc3f7";
+                    return React.createElement("div", { key: segKey, style: { padding: "12px 16px 0" } },
+                        React.createElement("div", { onClick: function () { toggleSection(segKey); }, style: { display: "flex", justifyContent: "space-between", alignItems: "center", cursor: "pointer", background: "rgba(255,255,255,.02)", border: "1px solid " + accent + "30", borderRadius: 12, padding: "10px 13px" } },
+                            React.createElement("div", { style: { fontSize: 12, fontWeight: 800, letterSpacing: ".05em", color: accent, textTransform: "uppercase" } }, segLabel + " (" + list.length + ")"),
+                            React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 8 } },
+                                segPnL !== 0 && React.createElement("span", { className: "mono", style: { fontSize: 12, fontWeight: 700, color: segPnL >= 0 ? "#00f0dc" : "#ff5370" } }, (segPnL >= 0 ? "+" : "") + fmtK(segPnL)),
+                                React.createElement("span", { style: { color: accent, fontSize: 14, transform: segOpen ? "rotate(180deg)" : "none", transition: "transform .15s" } }, "\u25BC"))),
+                        segOpen && React.createElement("div", { style: { marginTop: 8 } },
+                        list.map(function (t) {
+                            var isOpenPos = t.segment === "Intraday" && !t.exitPrice;
+                            var expanded = openTrade === t.id;
+                            return React.createElement("div", { key: t.id, className: "fade-up", onClick: function () { toggleTrade(t.id); }, style: { background: isOpenPos ? "rgba(255,83,112,.08)" : "rgba(255,255,255,.03)", border: "1px solid " + (isOpenPos ? "rgba(255,83,112,.3)" : (expanded ? "rgba(0,240,220,.25)" : "rgba(255,255,255,.07)")), borderRadius: 13, padding: "11px 13px", marginBottom: 8, cursor: "pointer" } },
+                                React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center" } },
+                                    React.createElement("div", null,
+                                        React.createElement("span", { style: { fontSize: 14, fontWeight: 700 } }, t.symbol),
+                                        React.createElement("span", { style: { fontSize: 10, marginLeft: 8, padding: "2px 7px", borderRadius: 20, background: t.side === "BUY" ? "rgba(0,240,220,.15)" : "rgba(255,83,112,.15)", color: t.side === "BUY" ? "#00f0dc" : "#ff5370", fontWeight: 700 } }, t.side),
+                                        isOpenPos && React.createElement("span", { style: { fontSize: 10, marginLeft: 6, color: "#ff5370", fontWeight: 700 } }, "\u26A0 OPEN")),
+                                    React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 8 } },
+                                        t.pnl !== "" && React.createElement("span", { className: "mono", style: { fontSize: 13, fontWeight: 700, color: Number(t.pnl) >= 0 ? "#00f0dc" : "#ff5370" } }, (Number(t.pnl) >= 0 ? "+" : "") + fmtK(Number(t.pnl))),
+                                        React.createElement("span", { style: { color: "rgba(255,255,255,.3)", fontSize: 14, transform: expanded ? "rotate(180deg)" : "none", transition: "transform .15s" } }, "\u25BC"))),
+                                !expanded && React.createElement("div", { style: { fontSize: 11, color: "rgba(255,255,255,.35)", marginTop: 3 } }, t.qty + " qty @ \u20B9" + t.price + (t.exitPrice ? " \u2192 \u20B9" + t.exitPrice : "")),
+                                expanded && React.createElement(React.Fragment, null,
+                                    React.createElement("div", { style: { fontSize: 11, color: "rgba(255,255,255,.4)", marginTop: 6 } },
+                                        t.qty + " qty @ \u20B9" + t.price + (t.exitPrice ? " \u2192 \u20B9" + t.exitPrice : (isOpenPos ? " (OPEN)" : ""))),
+                                    t.notes && React.createElement("div", { style: { fontSize: 11, color: "rgba(255,255,255,.3)", marginTop: 4 } }, t.notes),
+                                    React.createElement("div", { onClick: function (e) { e.stopPropagation(); }, style: { display: "flex", gap: 8, marginTop: 9, paddingTop: 9, borderTop: "1px solid rgba(255,255,255,.06)" } },
+                                        React.createElement("button", { onClick: function () { setEditTrade({ id: t.id, symbol: t.symbol, side: t.side, qty: String(t.qty), price: String(t.price), exitPrice: t.exitPrice || "", segment: t.segment, notes: t.notes || "" }); }, style: { flex: 1, padding: "7px", borderRadius: 9, background: "rgba(0,240,220,.1)", border: "1px solid rgba(0,240,220,.2)", color: "#00f0dc", fontSize: 11, fontWeight: 700 } }, "\u270F Edit"),
+                                        React.createElement("button", { onClick: function () { removeTrade(t.id); }, style: { flex: 1, padding: "7px", borderRadius: 9, background: "rgba(255,83,112,.1)", border: "1px solid rgba(255,83,112,.2)", color: "#ff5370", fontSize: 11, fontWeight: 700 } }, "\uD83D\uDDD1 Delete"))));
+                        })));
                 })),
             React.createElement("div", { style: { padding: "12px 16px 0" } },
                 React.createElement(Card, null,
