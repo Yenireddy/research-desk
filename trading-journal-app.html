@@ -591,6 +591,12 @@ function JournalScreen(props) {
         }
         return 0;
     }
+    function getHolding(symbolUpper) {
+        for (var i = 0; i < portfolioSnap.length; i++) {
+            if (String(portfolioSnap[i].symbol || "").toUpperCase() === symbolUpper) return { qty: Number(portfolioSnap[i].qty) || 0, avgPrice: Number(portfolioSnap[i].avgPrice) || 0 };
+        }
+        return null;
+    }
 
     function clearAllJournalData() {
         setData(function (d) { return Object.assign({}, d, { tradeJournal: {} }); });
@@ -644,6 +650,9 @@ function JournalScreen(props) {
         if (tF.segment === "Intraday" && tF.exitPrice) {
             var exit = Number(tF.exitPrice);
             pnl = Math.round((tF.side === "BUY" ? (exit - price) * qty : (price - exit) * qty) * 100) / 100;
+        } else if (tF.segment === "Delivery" && tF.side === "SELL") {
+            var holding = getHolding(symbolUpper);
+            if (holding) pnl = Math.round((price - holding.avgPrice) * qty * 100) / 100;
         }
         var trade = { id: uid(), symbol: symbolUpper, side: tF.side, qty: qty, price: price, exitPrice: tF.exitPrice, segment: tF.segment, pnl: pnl, notes: tF.notes };
         updateDay({ trades: day.trades.concat([trade]) });
@@ -665,6 +674,9 @@ function JournalScreen(props) {
         if (editTrade.segment === "Intraday" && editTrade.exitPrice) {
             var exit = Number(editTrade.exitPrice);
             pnl = Math.round((editTrade.side === "BUY" ? (exit - price) * qty : (price - exit) * qty) * 100) / 100;
+        } else if (editTrade.segment === "Delivery" && editTrade.side === "SELL") {
+            var holding = getHolding(editTrade.symbol.toUpperCase());
+            if (holding) pnl = Math.round((price - holding.avgPrice) * qty * 100) / 100;
         }
         var updated = { id: editTrade.id, symbol: editTrade.symbol.toUpperCase(), side: editTrade.side, qty: qty, price: price, exitPrice: editTrade.exitPrice, segment: editTrade.segment, pnl: pnl, notes: editTrade.notes };
         updateDay({ trades: day.trades.map(function (t) { return t.id === editTrade.id ? updated : t; }) });
@@ -689,7 +701,9 @@ function JournalScreen(props) {
         setEditPlan(null);
     }
 
-    var dayPnL = day.trades.reduce(function (s, t) { return s + (Number(t.pnl) || 0); }, 0);
+    var intradayPnL = day.trades.filter(function (t) { return t.segment === "Intraday"; }).reduce(function (s, t) { return s + (Number(t.pnl) || 0); }, 0);
+    var deliveryPnL = day.trades.filter(function (t) { return t.segment === "Delivery"; }).reduce(function (s, t) { return s + (Number(t.pnl) || 0); }, 0);
+    var dayPnL = intradayPnL + deliveryPnL;
     var openIntraday = day.trades.filter(function (t) { return t.segment === "Intraday" && !t.exitPrice; });
     var dates = Object.keys(journal).sort(function (a, b) { return b.localeCompare(a); });
     var totalPnL = 0, profitDays = 0, lossDays = 0, totalTrades = 0;
@@ -724,6 +738,13 @@ function JournalScreen(props) {
                 React.createElement("div", { style: { fontSize: 11, color: dayPnL !== 0 ? "rgba(0,0,0,.5)" : "rgba(255,255,255,.4)", fontWeight: 700, letterSpacing: ".1em" } }, "TODAY'S NET P&L"),
                 React.createElement("div", { className: "mono", style: { fontSize: 28, fontWeight: 700, color: dayPnL !== 0 ? "#000d0c" : "#fff", margin: "4px 0" } }, (dayPnL >= 0 ? "+" : "") + fmtK(dayPnL)),
                 React.createElement("div", { style: { fontSize: 12, color: dayPnL !== 0 ? "rgba(0,0,0,.55)" : "rgba(255,255,255,.4)" } }, day.trades.length + " trades logged")),
+            React.createElement("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, margin: "10px 16px 0" } },
+                React.createElement(Card, { style: { padding: "12px 14px", background: "rgba(192,132,252,.05)", border: "1px solid rgba(192,132,252,.16)" } },
+                    React.createElement("div", { style: { fontSize: 9, color: "#c084fc", opacity: .8, fontWeight: 700, textTransform: "uppercase", letterSpacing: ".05em" } }, "\u26A1 Intraday P&L"),
+                    React.createElement("div", { className: "mono", style: { fontSize: 17, fontWeight: 700, color: intradayPnL >= 0 ? "#00f0dc" : "#ff5370" } }, (intradayPnL >= 0 ? "+" : "") + fmtK(intradayPnL))),
+                React.createElement(Card, { style: { padding: "12px 14px", background: "rgba(79,195,247,.05)", border: "1px solid rgba(79,195,247,.16)" } },
+                    React.createElement("div", { style: { fontSize: 9, color: "#4fc3f7", opacity: .8, fontWeight: 700, textTransform: "uppercase", letterSpacing: ".05em" } }, "\uD83D\uDCE6 Delivery Sale P&L"),
+                    React.createElement("div", { className: "mono", style: { fontSize: 17, fontWeight: 700, color: deliveryPnL >= 0 ? "#00f0dc" : "#ff5370" } }, (deliveryPnL >= 0 ? "+" : "") + fmtK(deliveryPnL)))),
             openIntraday.length > 0 && React.createElement("div", { style: { margin: "10px 16px 0", background: "rgba(255,83,112,.1)", border: "1px solid rgba(255,83,112,.3)", borderRadius: 12, padding: "10px 14px", fontSize: 12, color: "#ff5370", fontWeight: 600 } },
                 "\u26A0 " + openIntraday.length + " intraday position(s) still OPEN \u2014 exit before close: " + openIntraday.map(function (t) { return t.symbol; }).join(", ")),
             React.createElement("div", { style: { padding: "14px 16px 0" } },
