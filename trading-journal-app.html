@@ -49,7 +49,8 @@ var JOURNAL_DOC = "https://firestore.googleapis.com/v1/projects/" + FB_PROJECT +
 // AS Tracker's main document — we only ever touch its "stocks" field, and only by
 // fetching the WHOLE document first and writing the WHOLE thing back (never partial),
 // exactly like AS Tracker itself does, so nothing else in your data is ever at risk.
-var STATE_DOC = "https://firestore.googleapis.com/v1/projects/" + FB_PROJECT + "/databases/(default)/documents/users/default/appdata/state";
+// AS Tracker saves in the "restored3" database (not "(default)") — must match exactly or sync lands in the wrong place.
+var STATE_DOC = "https://firestore.googleapis.com/v1/projects/" + FB_PROJECT + "/databases/restored3/documents/users/default/appdata/state";
 
 function toFirestore(obj) {
     function convert(val) {
@@ -107,21 +108,39 @@ async function saveJournal(data) {
     } catch (e) { console.error("Journal save error:", e); return false; }
 }
 // Fetch AS Tracker's full state, patch only .stocks, write the FULL doc back — safe merge.
+var lastSyncError = "";
 async function syncStocksToASTracker(mutateFn) {
+    lastSyncError = "";
     try {
         var res = await fetch(STATE_DOC + "?key=" + FB_API_KEY);
-        if (!res.ok) return false;
+        if (!res.ok) { lastSyncError = "READ failed (HTTP " + res.status + ")"; return false; }
         var json = await res.json();
         var state = json.fields ? fromFirestore(json.fields) : null;
-        if (!state) return false;
-        state.stocks = mutateFn(state.stocks || []);
-        await fetch(STATE_DOC + "?key=" + FB_API_KEY, {
+        if (!state) { lastSyncError = "AS Tracker state doc empty"; return false; }
+        var nextStocks = mutateFn(state.stocks || []);
+        state.stocks = nextStocks;
+        var wr = await fetch(STATE_DOC + "?key=" + FB_API_KEY, {
             method: "PATCH",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(toFirestore(state)),
         });
+        if (!wr.ok) {
+            var errTxt = "";
+            try { errTxt = (await wr.text()).slice(0, 120); } catch (e2) {}
+            lastSyncError = "WRITE failed (HTTP " + wr.status + ") " + errTxt;
+            console.error("Stock sync write error:", lastSyncError);
+            return false;
+        }
+        // Verify: read back and confirm stocks really saved
+        var vr = await fetch(STATE_DOC + "?key=" + FB_API_KEY);
+        if (vr.ok) {
+            var vj = await vr.json();
+            var vs = vj.fields ? fromFirestore(vj.fields) : null;
+            var got = (vs && vs.stocks) ? vs.stocks.length : -1;
+            if (got !== nextStocks.length) { lastSyncError = "Verify mismatch (saved " + got + ", expected " + nextStocks.length + ")"; return false; }
+        }
         return true;
-    } catch (e) { console.error("Stock sync error:", e); return false; }
+    } catch (e) { lastSyncError = "Network error: " + (e && e.message ? e.message : e); console.error("Stock sync error:", e); return false; }
 }
 // Read AS Tracker's stocks array as-is (no write).
 async function loadStocksFromASTracker() {
@@ -641,7 +660,7 @@ function JournalScreen(props) {
         var symbolUpper = tF.symbol.toUpperCase();
         var qty = Number(tF.qty), price = Number(tF.price);
         setTradeError("");
-        if (tF.side === "SELL") {
+        if (tF.side === "SELL" && tF.segment === "Delivery") {
             var held = getHeldQty(symbolUpper);
             if (held <= 0) { setTradeError("\u26A0 Nee daggara " + symbolUpper + " ledu \u2014 SELL cheyalenu. Modata BUY chesi hold cheyali."); return; }
             if (qty > held) { setTradeError("\u26A0 Nee daggara " + symbolUpper + " " + held + " qty matrame undi \u2014 " + qty + " sell cheyalenu."); return; }
@@ -661,8 +680,8 @@ function JournalScreen(props) {
         if (tF.segment === "Delivery") {
             setStockMsg("Syncing to AS Tracker portfolio\u2026");
             var ok = await syncStocksToASTracker(function (stocks) { return mergeStocks(stocks, symbolUpper, tF.side, qty, price); });
-            setStockMsg(ok ? ("\u2705 " + symbolUpper + " synced to AS Tracker Portfolio") : "\u26A0 Could not reach AS Tracker cloud \u2014 trade saved here, sync it manually later");
-            setTimeout(function () { setStockMsg(""); }, 5000);
+            setStockMsg(ok ? ("\u2705 " + symbolUpper + " synced to AS Tracker Portfolio") : "\u26A0 AS Tracker sync FAILED: " + lastSyncError + " \u2014 trade saved here only");
+            setTimeout(function () { setStockMsg(""); }, ok ? 6000 : 20000);
             loadStocksFromASTracker().then(function (list) { setPortfolioSnap(list); });
         }
     }
@@ -757,8 +776,10 @@ function JournalScreen(props) {
                         React.createElement("div", { style: { marginBottom: 10 } },
                             React.createElement("div", { style: { fontSize: 10, color: "rgba(255,255,255,.35)", marginBottom: 3, fontWeight: 600, letterSpacing: ".07em", textTransform: "uppercase" } }, tF.segment === "Intraday" ? "Side (first leg)" : "Side"),
                             React.createElement(SideToggle, { value: tF.side, onChange: function (v) { setTF(Object.assign({}, tF, { side: v })); setTradeError(""); } })),
-                        tF.side === "SELL" && tF.symbol && React.createElement("div", { style: { fontSize: 11, color: getHeldQty(tF.symbol) > 0 ? "rgba(255,255,255,.5)" : "#ff5370", marginBottom: 10 } },
+                        tF.side === "SELL" && tF.segment === "Delivery" && tF.symbol && React.createElement("div", { style: { fontSize: 11, color: getHeldQty(tF.symbol) > 0 ? "rgba(255,255,255,.5)" : "#ff5370", marginBottom: 10 } },
                             "\uD83D\uDCE6 Nee daggara " + tF.symbol + " \u2014 " + getHeldQty(tF.symbol) + " qty holding"),
+                        tF.side === "SELL" && tF.segment === "Intraday" && React.createElement("div", { style: { fontSize: 11, color: "rgba(192,132,252,.8)", marginBottom: 10 } },
+                            "\u26A1 Short-sell (first leg) \u2014 stock hold avvakunda ye sell cheyochu"),
                         React.createElement("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 } },
                             React.createElement(FI, { label: "Qty", type: "number", value: tF.qty, onChange: function (e) { setTF(Object.assign({}, tF, { qty: e.target.value })); setTradeError(""); } }),
                             React.createElement(FI, { label: tF.segment === "Intraday" ? "Entry Price \u20B9" : "Price \u20B9", type: "number", value: tF.price, onChange: function (e) { setTF(Object.assign({}, tF, { price: e.target.value })); } })),
